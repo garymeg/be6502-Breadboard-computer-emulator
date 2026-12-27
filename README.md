@@ -98,4 +98,3 @@ Use **`ROM → Load Custom ROM...`** on the Serial Console menu bar (or `--rom <
 * [`docs/MEMORY_MAP.md`](./docs/MEMORY_MAP.md) — Complete byte-by-byte 64 KB memory map manual (Hex & Decimal)
 * [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — PC/Pygame hardware & KickAssembler ROM architecture
 * [`docs/OPTIONAL_HARDWARE.md`](./docs/OPTIONAL_HARDWARE.md) — Virtual peripherals & configuration reference
-* [`docs/HANDOFF.md`](./docs/HANDOFF.md) — Project context & build checklist
