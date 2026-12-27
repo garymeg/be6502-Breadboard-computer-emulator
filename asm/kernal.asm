@@ -78,8 +78,10 @@
 .label K_ZP_SAVE = $02F8  // Saved $F8-$FF ($02F8-$02FF)
 
 // Shared VIC / Math Page 2 Parameter Block ($02B6-$02BF)
-.label K_SPR_XL  = $02B6  // Sprite X low
-.label K_SPR_XH  = $02B7  // Sprite X high (bit 0)
+.label K_SPR_XL  = $02B6  // Sprite X low (also scratch K_BLK_NUM during tape I/O)
+.label K_SPR_XH  = $02B7  // Sprite X high (also scratch K_BLK_OFF during tape I/O)
+.label K_BLK_NUM = $02B6  // Active tape block counter (1 block = 1 page = 256 B)
+.label K_BLK_OFF = $02B7  // Byte offset within current block (0..255)
 .label K_SPR_Y   = $02B8  // Sprite Y
 .label K_SPR_CH  = $02B9  // Sprite glyph ($00-$FF)
 .label K_SPR_COL = $02BA  // Sprite color (0..15)
@@ -500,6 +502,7 @@ KTS_NM:
 
     // Stream data bytes [K_START .. K_START + K_LEN - 1]
     jsr K_CRC_INIT
+    jsr TAPE_BLK_INIT
     lda K_START_L
     sta K_PTR_L
     lda K_START_H
@@ -516,6 +519,7 @@ KTS_DATA:
     ldy #$00
     lda (K_PTR_L),y
     jsr TAPE_WR_BYTE
+    jsr TAPE_BLK_STEP
     inc K_PTR_L
     bne KTS_D1
     inc K_PTR_H
@@ -555,9 +559,76 @@ KTS_FIN:
     beq KTS_FIN
     jsr TAPE_EMIT_EDGE
     jsr TAPE_STOP
+    jsr TAPE_BLK_FINISH
 
     clc
     jmp K_REST_ZP
+
+// ============================================================================
+// Tape Page Block Counter ("BLOCK :- $xx\r", 1 block = 1 page = 256 bytes)
+// Fast 1-char-per-byte streaming (<= 61 cycles worst case) so pulse widths
+// remain 100% cycle-exact during both SAVE and LOAD.
+// ============================================================================
+TAPE_BLK_INIT:
+    stz K_BLK_NUM
+    stz K_BLK_OFF
+    rts
+
+TAPE_BLK_STEP:
+    ldx K_BLK_OFF
+    cpx #13
+    bcs TBS_ADV
+    cpx #10
+    bcc TBS_PFX
+    beq TBS_HI
+    cpx #11
+    beq TBS_LO
+    lda #$0D                    // Index 12: CR only (no LF while transferring)
+    bra TBS_OUT
+TBS_PFX:
+    lda KSTR_BLOCK,x            // Index 0..9: "BLOCK :- $"
+    bra TBS_OUT
+TBS_HI:
+    lda K_BLK_NUM
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    lda KSTR_HEX,x
+    bra TBS_OUT
+TBS_LO:
+    lda K_BLK_NUM
+    and #$0F
+    tax
+    lda KSTR_HEX,x
+TBS_OUT:
+    sta ACIA_DATA
+TBS_ADV:
+    inc K_BLK_OFF
+    bne TBS_DONE
+    inc K_BLK_NUM
+TBS_DONE:
+    rts
+
+// Flush remaining chars if final block < 13 bytes, then emit LF ($0A)
+TAPE_BLK_FINISH:
+    lda K_BLK_OFF
+    beq TBF_CHK_LF
+    cmp #13
+    bcs TBF_LF
+TBF_FL:
+    jsr TAPE_BLK_STEP
+    lda K_BLK_OFF
+    cmp #13
+    bcc TBF_FL
+TBF_LF:
+    lda #$0A                    // LF only when finished loading/saving
+    jmp K_CHROUT
+TBF_CHK_LF:
+    lda K_BLK_NUM
+    bne TBF_LF
+    rts
 
 // ============================================================================
 // Virtual Datasette Pulse Reader
@@ -660,6 +731,7 @@ K_TAPE_READ_CORE:
     jsr K_SAVE_ZP
     stz K_ERR
     stz K_HAS_BIT
+    jsr TAPE_BLK_INIT
 
     // Configure VIA pins & check TAPE_SENSE (PA3) before starting motor
     jsr TAPE_INIT_PINS
@@ -820,6 +892,7 @@ KTL_VER_CMP:
     lda #$04  // ERR 4: VERIFY MISMATCH
     sta K_ERR
 KTL_D_ADV:
+    jsr TAPE_BLK_STEP
     inc K_PTR_L
     bne KTL_D1
     inc K_PTR_H
@@ -847,6 +920,7 @@ KTL_DATA_CRC:
 
     // Success! Stop motor (auto-rewinds) and compute inclusive K_END = K_PTR - 1
     jsr TAPE_STOP
+    jsr TAPE_BLK_FINISH
     sec
     lda K_PTR_L
     sbc #$01
@@ -869,6 +943,7 @@ KTL_ERR_CRC:
     sta K_ERR
 KTL_STOP_FAIL:
     jsr TAPE_STOP
+    jsr TAPE_BLK_FINISH
 KTL_FAIL:
     sec
     jmp K_REST_ZP
@@ -1066,6 +1141,10 @@ KSTR_LOADING:
 KSTR_FOUND:
     .text "FOUND "
     .byte 0
+KSTR_BLOCK:
+    .text "BLOCK :- $"
+KSTR_HEX:
+    .text "0123456789ABCDEF"
 KSTR_ERR_NT:
     .text "?NO TAPE"
         .byte $0D, $0A, 0
