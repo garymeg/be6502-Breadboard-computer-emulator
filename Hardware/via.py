@@ -341,6 +341,9 @@ class VIA:
 
         elif reg == self.REG_DDRA:
             self.ddra = val
+            # When 6502 initializes tape pins (PA0-2 out, PA3 in), sync virtual tape from K_NAME ($02D0)
+            if self.tape is not None and not self.tape.motor and (val & 0x0F) == 0x07:
+                self.tape.sync_from_name(self)
 
         elif reg == self.REG_T1CL or reg == self.REG_T1LL:
             self.t1_latch_lo = val

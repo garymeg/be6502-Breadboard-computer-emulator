@@ -22,16 +22,36 @@ pulse-width timing 100% deterministic at any host speed.
 """
 
 import os
+import re
 
 TAP_MAGIC = b"BE6502-TAPE\x00"
 TAP_VERSION = 1
 TAP_RES = 4  # 4 CPU cycles per byte unit (180->45, 380->95, 640->160)
+K_NAME_ADDR = 0x02D0  # Shared 16-byte null-padded KERNAL/MOS filename buffer
+K_NAME_LEN = 16
+
+
+def _sanitize_tape_name(raw_name):
+    """Convert a 6502 tape filename (e.g. 'HELLO', 'MY GAME') into a safe '<name>.tap' filename."""
+    if not raw_name:
+        return None
+    name = raw_name.strip().lower()
+    if name.endswith(".tap"):
+        name = name[:-4].strip()
+    # Replace whitespace/unsafe chars with '_' and keep only portable filename characters
+    name = re.sub(r"[^a-z0-9._-]+", "_", name)
+    name = name.strip("._-")
+    if not name or name in (".", ".."):
+        return None
+    return name + ".tap"
 
 
 class VirtualTapeDrive:
-    def __init__(self, tape_dir="tapes", default_tape="default.tap", verbose=True):
+    def __init__(self, tape_dir="tapes", default_tape="default.tap", verbose=True, ram=None):
         self.tape_dir = tape_dir
+        self.default_tape = default_tape
         self.verbose = verbose
+        self.ram = ram
         self._ram_tapes = {}
         self.current_name = default_tape
 
@@ -53,6 +73,47 @@ class VirtualTapeDrive:
 
         # Pre-load default tape from disk if present
         self._load_if_exists(default_tape)
+
+    def read_requested_name(self):
+        """Read and sanitize the 6502 KERNAL/MOS filename at K_NAME ($02D0-$02DF), or None if empty."""
+        if self.ram is None:
+            return None
+        chars = []
+        for i in range(K_NAME_LEN):
+            b = self.ram.read(K_NAME_ADDR + i)
+            if b == 0:
+                break
+            if 0x20 <= b <= 0x7E:
+                chars.append(chr(b))
+        return _sanitize_tape_name("".join(chars))
+
+    def sync_from_name(self, via=None):
+        """
+        Auto-insert '<name>.tap' matching K_NAME ($02D0-$02DF) before SAVE/LOAD/VERIFY.
+        Called when the 6502 configures VIA DDRA for tape I/O (PA0-2 out, PA3 in).
+        """
+        req = self.read_requested_name()
+        if req:
+            if req != self.current_name or not self._pulses:
+                prev = self.current_name
+                found = self.insert(req)
+                if self.verbose and req != prev:
+                    if found:
+                        print("[TAPE] Inserted {} ({} pulses)".format(req, len(self._pulses)))
+                    else:
+                        print("[TAPE] Selected {} (new / empty)".format(req))
+            else:
+                self.rewind()
+        else:
+            # No filename supplied: keep current cassette (reload if empty, or try basic.tap fallback)
+            if not self._pulses:
+                if not self._load_if_exists(self.current_name) and self.current_name == self.default_tape:
+                    if self._load_if_exists("basic.tap"):
+                        self.current_name = "basic.tap"
+            self.rewind()
+
+        if via is not None:
+            via.set_input_a_bit(3, self.sense_bit())
 
     def _tape_path(self, name):
         if not name.endswith(".tap"):
@@ -133,13 +194,14 @@ class VirtualTapeDrive:
             return False
 
     def insert(self, name):
-        """Select/insert a virtual cassette by name and rewind it."""
+        """Select/insert a virtual cassette by name and rewind it. Returns True if tape data exists."""
         if not name.endswith(".tap"):
             name = name + ".tap"
         self.current_name = name
         self._pulses = []
-        self._load_if_exists(name)
+        found = self._load_if_exists(name)
         self.rewind()
+        return found
 
     def rewind(self):
         """Rewind the current cassette to the beginning."""
@@ -193,6 +255,11 @@ class VirtualTapeDrive:
         # Motor stopping (1 -> 0)
         elif self.motor and not new_motor:
             if self.rec and self._rec_pulses:
+                req = self.read_requested_name()
+                if req:
+                    self.current_name = req
+                elif not self.current_name:
+                    self.current_name = self.default_tape
                 self._pulses = self._rec_pulses
                 raw = self._encode_tap(self._pulses)
                 self._persist_tape(self.current_name, raw)

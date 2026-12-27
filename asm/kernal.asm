@@ -878,7 +878,8 @@ KTL_FAIL:
 // ============================================================================
 
 // Parse optional "NAME" from BASIC TXTPTR into K_NAME ($02D0-$02DF)
-K_BAS_PARSE_NAME:
+// Returns C=1 if a quoted filename was parsed, C=0 if no filename was supplied
+K_BAS_PARSE_OPT_NAME:
     // Clear K_NAME to 0
     ldx #$0F
 KBPN_CLR:
@@ -888,7 +889,7 @@ KBPN_CLR:
 
     jsr BAS_CHRGOT
     cmp #'"'
-    bne KBPN_DEF
+    bne KBPN_NONE
     // Advance TXTPTR past opening quote
     inc BAS_TXTPTR
     bne KBPN_R
@@ -898,19 +899,29 @@ KBPN_R:
 KBPN_LOOP:
     ldy #$00
     lda (BAS_TXTPTR),y
-    beq KBPN_DONE
+    beq KBPN_GOT
     inc BAS_TXTPTR
     bne KBPN_N1
     inc BAS_TXTPTR+1
 KBPN_N1:
     cmp #'"'
-    beq KBPN_DONE
+    beq KBPN_GOT
     cpx #$0F
     bcs KBPN_LOOP
     sta K_NAME,x
     inx
     bra KBPN_LOOP
-KBPN_DEF:
+KBPN_GOT:
+    sec
+    rts
+KBPN_NONE:
+    clc
+    rts
+
+// Parse optional "NAME" for SAVE, defaulting to "BASIC" when omitted
+K_BAS_PARSE_NAME:
+    jsr K_BAS_PARSE_OPT_NAME
+    bcs KBPN_DONE
     // Default name "BASIC"
     ldx #$00
 KBPN_DL:
@@ -1008,7 +1019,7 @@ K_BASIC_SAVE:
 
 // BASIC LOAD command handler (patched into BASIC TOKEN_ADDRESS_TABLE at $8027)
 K_BASIC_LOAD:
-    jsr K_BAS_PARSE_NAME
+    jsr K_BAS_PARSE_OPT_NAME
     // Load directly into TXTTAB ($7A/$7B) with override flag = 1
     lda BAS_TXTTAB
     sta K_START_L

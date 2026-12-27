@@ -1280,9 +1280,98 @@ CH_ERR:
 
 // ============================================================================
 // S start end [name]: Save Memory Range to Virtual Tape
-// L [addr]:           Load from Virtual Tape (optional override address)
-// V [addr]:           Verify Virtual Tape against RAM
+// L [name] [addr]:    Load from Virtual Tape (optional filename & override addr)
+// V [name] [addr]:    Verify Virtual Tape against RAM
 // ============================================================================
+MON_CLEAR_NAME:
+    lda #$00
+    ldy #$0F
+MCN_LP:
+    sta K_NAME,y
+    dey
+    bpl MCN_LP
+    rts
+
+// Parse optional quoted ("NAME") or bare (NAME) filename into K_NAME ($02D0-$02DF)
+MON_READ_NAME:
+    jsr SKIP_SP
+    lda INBUF,x
+    beq MRN_DONE
+    cmp #'"'
+    bne MRN_BARE
+    inx
+    ldy #$00
+MRN_QL:
+    lda INBUF,x
+    beq MRN_DONE
+    inx
+    cmp #'"'
+    beq MRN_DONE
+    cpy #$0F
+    bcs MRN_QL
+    sta K_NAME,y
+    iny
+    bra MRN_QL
+MRN_BARE:
+    ldy #$00
+MRN_BL:
+    lda INBUF,x
+    beq MRN_DONE
+    cmp #' '
+    beq MRN_DONE
+    inx
+    cpy #$0F
+    bcs MRN_BL
+    sta K_NAME,y
+    iny
+    bra MRN_BL
+MRN_DONE:
+    rts
+
+// Parse optional [name] and/or [addr] in either order for L / V commands
+MON_PARSE_LV_ARGS:
+    stz K_FLAGS
+    jsr MON_CLEAR_NAME
+    jsr SKIP_SP
+    lda INBUF,x
+    beq MPLV_DONE
+    cmp #'"'
+    beq MPLV_NAME_FIRST
+    // Try parsing a standalone 1-4 digit hex address first
+    phx
+    jsr PARSE_HEX
+    bcc MPLV_NOT_ADDR
+    lda TMP2
+    cmp #$05
+    bcs MPLV_NOT_ADDR
+    lda INBUF,x
+    beq MPLV_IS_ADDR
+    cmp #' '
+    bne MPLV_NOT_ADDR
+MPLV_IS_ADDR:
+    pla  // Discard saved X
+    lda TMP0
+    sta K_START_L
+    lda TMP1
+    sta K_START_H
+    lda #$01  // Override load address
+    sta K_FLAGS
+    jmp MON_READ_NAME  // Optional trailing filename (e.g. L 0500 "HELLO")
+MPLV_NOT_ADDR:
+    plx  // Restore X -> treat token as bare filename (e.g. L CODEBREAKER)
+MPLV_NAME_FIRST:
+    jsr MON_READ_NAME
+    jsr PARSE_HEX
+    bcc MPLV_DONE
+    lda TMP0
+    sta K_START_L
+    lda TMP1
+    sta K_START_H
+    lda #$01
+    sta K_FLAGS
+MPLV_DONE:
+    rts
+
 CMD_SAVE:
     jsr PARSE_HEX
     bcc CS_ERR
@@ -1296,49 +1385,8 @@ CMD_SAVE:
     sta K_END_L
     lda TMP1
     sta K_END_H
-
-    // Clear K_NAME ($02D0-$02DF)
-    lda #$00
-    ldy #$0F
-CS_CLRN:
-    sta K_NAME,y
-    dey
-    bpl CS_CLRN
-
-    // Optional filename (quoted or bare)
-    jsr SKIP_SP
-    lda INBUF,x
-    beq CS_DO
-    cmp #'"'
-    bne CS_BARE
-    inx
-    ldy #$00
-CS_QL:
-    lda INBUF,x
-    beq CS_DO
-    inx
-    cmp #'"'
-    beq CS_DO
-    cpy #$0F
-    bcs CS_QL
-    sta K_NAME,y
-    iny
-    bra CS_QL
-CS_BARE:
-    ldy #$00
-CS_BL:
-    lda INBUF,x
-    beq CS_DO
-    cmp #' '
-    beq CS_DO
-    inx
-    cpy #$0F
-    bcs CS_BL
-    sta K_NAME,y
-    iny
-    bra CS_BL
-
-CS_DO:
+    jsr MON_CLEAR_NAME
+    jsr MON_READ_NAME
     lda #$01  // BIN file type
     sta K_FTYPE
     ldx #<KSTR_SAVING
@@ -1352,16 +1400,7 @@ CS_ERR:
     jmp PRINT_ERR
 
 CMD_LOAD:
-    stz K_FLAGS
-    jsr PARSE_HEX
-    bcc CL_GO
-    lda TMP0
-    sta K_START_L
-    lda TMP1
-    sta K_START_H
-    lda #$01  // Override load address
-    sta K_FLAGS
-CL_GO:
+    jsr MON_PARSE_LV_ARGS
     ldx #<KSTR_LOADING
     ldy #>KSTR_LOADING
     jsr KRN_PUTSTR
@@ -1372,16 +1411,7 @@ CL_ERR:
     jmp K_PRINT_TAPE_ERR
 
 CMD_VERIFY:
-    stz K_FLAGS
-    jsr PARSE_HEX
-    bcc CV_GO
-    lda TMP0
-    sta K_START_L
-    lda TMP1
-    sta K_START_H
-    lda #$01
-    sta K_FLAGS
-CV_GO:
+    jsr MON_PARSE_LV_ARGS
     ldx #<KSTR_LOADING
     ldy #>KSTR_LOADING
     jsr KRN_PUTSTR
@@ -3133,9 +3163,9 @@ STR_HELP:
         .byte $0D, $0A
     .text "S start end [name]   Save to virtual tape"
         .byte $0D, $0A
-    .text "L [addr]             Load from virtual tape"
+    .text "L [name] [addr]      Load from virtual tape"
         .byte $0D, $0A
-    .text "V [addr]             Verify tape against RAM"
+    .text "V [name] [addr]      Verify tape against RAM"
         .byte $0D, $0A
     .text "Z [addr]             Single-step instruction"
         .byte $0D, $0A

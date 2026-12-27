@@ -149,6 +149,7 @@ class BenEater6502:
                 tape_dir=config.TAPE_DIR,
                 default_tape=config.DEFAULT_TAPE,
                 verbose=config.TAPE_VERBOSE,
+                ram=self.ram,
             )
             if self.stage >= 3
             else None
@@ -504,6 +505,8 @@ class BenEater6502:
                         break
 
                     self._update_lcd_status()
+                    if self.sid is not None:
+                        self.sid.pump_audio()
                     if self.vic is not None:
                         self.vic.flush(force=False)
                     self.host.flush(force=False)

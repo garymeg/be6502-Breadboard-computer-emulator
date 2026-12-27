@@ -258,9 +258,19 @@ def _get_caps_lock_state():
         from ctypes import wintypes
 
         user32 = ctypes.windll.user32
+        user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG),
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.PeekMessageW.restype = wintypes.BOOL
+        user32.GetKeyState.argtypes = [ctypes.c_int]
+        user32.GetKeyState.restype = ctypes.c_short
         # Pump message queue lightly so GetKeyState reflects the latest hardware toggle state
         msg = wintypes.MSG()
-        user32.PeekMessageW(ctypes.byref(msg), 0, 0, 0, 0)  # PM_NOREMOVE = 0
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # PM_NOREMOVE = 0
         VK_CAPITAL = 0x14
         return bool(user32.GetKeyState(VK_CAPITAL) & 0x0001)
     except Exception:
@@ -296,16 +306,23 @@ def _get_clipboard_text():
     if sys.platform == "win32":
         try:
             import ctypes
+            from ctypes import wintypes
 
             CF_UNICODETEXT = 13
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
-            kernel32.GlobalLock.restype = ctypes.c_void_p
-            kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
-            kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            user32.OpenClipboard.argtypes = [wintypes.HWND]
+            user32.OpenClipboard.restype = wintypes.BOOL
+            user32.CloseClipboard.argtypes = []
+            user32.CloseClipboard.restype = wintypes.BOOL
+            user32.GetClipboardData.argtypes = [wintypes.UINT]
             user32.GetClipboardData.restype = ctypes.c_void_p
+            kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalLock.restype = ctypes.c_void_p
+            kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+            kernel32.GlobalUnlock.restype = wintypes.BOOL
 
-            if not user32.OpenClipboard(0):
+            if not user32.OpenClipboard(None):
                 return ""
             try:
                 handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -321,7 +338,8 @@ def _get_clipboard_text():
             finally:
                 user32.CloseClipboard()
         except Exception:
-            pass
+            # Never fall through to tkinter on Windows inside an active SDL2 process
+            return ""
 
     try:
         import tkinter as tk
@@ -397,6 +415,8 @@ class PygameVICBackend:
 
     NATIVE_W = 480
     NATIVE_H = 320
+    WIN_UNIT_W = 320
+    WIN_UNIT_H = 256
     PF_W = 320
     PF_H = 200
     ZOOM_W = 232
@@ -419,13 +439,13 @@ class PygameVICBackend:
         self._last_aspect_unit = None
 
         if isinstance(size, (list, tuple)) and len(size) == 2:
-            win_w = max(self.PF_W + self.border_px * 2, int(size[0]))
-            win_h = max(self.PF_H + self.border_px * 2, int(size[1]))
+            win_w = max(self.WIN_UNIT_W + self.border_px * 2, int(size[0]))
+            win_h = max(self.WIN_UNIT_H + self.border_px * 2, int(size[1]))
         else:
             # Default: exact integer multiple of 320x256 (fits BBC Modes 0..7 & VIC cleanly) + permanent border
             s = max(1, min(3, self.scale))
-            win_w = 320 * s + self.border_px * 2
-            win_h = 256 * s + self.border_px * 2
+            win_w = self.WIN_UNIT_W * s + self.border_px * 2
+            win_h = self.WIN_UNIT_H * s + self.border_px * 2
 
         kwargs = {"size": (win_w, win_h), "resizable": True, "borderless": True}
         if position is not None:
@@ -486,49 +506,28 @@ class PygameVICBackend:
         self.refresh()
 
     def min_window_size(self):
-        """Minimum aspect-locked window size keeping playfield legible + permanent border."""
-        _tex, _sw, _sh, unit_w, unit_h = self._active_mode_geometry()
-        min_pf_w = 320
-        min_pf_h = max(160, int(round(min_pf_w * unit_h / max(1, unit_w))))
-        return (min_pf_w + self.border_px * 2, min_pf_h + self.border_px * 2)
+        """Minimum aspect-locked window size (unified 320x256 CRT frame + permanent border)."""
+        return (self.WIN_UNIT_W + self.border_px * 2, self.WIN_UNIT_H + self.border_px * 2)
 
     def _sync_window_aspect(self):
-        """Keep current playfield width and adjust window height so border stays exact border_px on all 4 sides."""
+        """Keep unified 320x256 CRT window geometry across VIC & BBC modes without shrinking."""
         if self._closed:
             return
-        _tex, _sw, _sh, unit_w, unit_h = self._active_mode_geometry()
-        if self._last_aspect_unit == (unit_w, unit_h):
-            return
-        self._last_aspect_unit = (unit_w, unit_h)
-        try:
-            win_w, win_h = self.window.size
-            b2 = self.border_px * 2
-            pf_w = max(320, win_w - b2)
-            if self.integer_scale:
-                k = max(1, int(round(pf_w / unit_w)))
-                pf_w = unit_w * k
-                pf_h = unit_h * k
-            else:
-                pf_h = max(160, int(round(pf_w * unit_h / max(1, unit_w))))
-            nw, nh = pf_w + b2, pf_h + b2
-            if (nw, nh) != (win_w, win_h):
-                self.window.size = (nw, nh)
-        except Exception:
-            pass
+        self._last_aspect_unit = (self.WIN_UNIT_W, self.WIN_UNIT_H)
 
     def compute_aspect_resize(self, edges, ox, oy, ow, oh, dx, dy):
         """
-        Compute new (nx, ny, nw, nh) locked to the active screen's aspect ratio
-        while keeping the permanent border width (`self.border_px`) constant on all 4 sides,
-        regardless of whether a left/right, top/bottom, or corner handle is dragged.
+        Compute new (nx, ny, nw, nh) locked to the unified 320x256 (5:4) CRT aspect ratio
+        while keeping the permanent side border (`self.border_px`) constant (with larger
+        C64-style top/bottom borders automatically framing shorter VIC modes).
         """
-        _tex, _sw, _sh, unit_w, unit_h = self._active_mode_geometry()
+        unit_w, unit_h = self.WIN_UNIT_W, self.WIN_UNIT_H
         aspect = unit_w / max(1, unit_h)
         b2 = self.border_px * 2
         orig_pf_w = max(1, ow - b2)
         orig_pf_h = max(1, oh - b2)
-        min_pf_w = 320
-        min_pf_h = max(160, int(round(min_pf_w / aspect)))
+        min_pf_w = unit_w
+        min_pf_h = unit_h
 
         has_x = ("l" in edges) or ("r" in edges)
         has_y = ("t" in edges) or ("b" in edges)
@@ -666,16 +665,16 @@ class PygameVICBackend:
         return (b + fx, b + fy, fw, fh)
 
     def set_width_aspect_locked(self, target_win_w):
-        """Set window width and compute exact aspect-locked height keeping border_px on all 4 sides."""
-        _tex, _sw, _sh, unit_w, unit_h = self._active_mode_geometry()
+        """Set window width and compute exact unified 320x256 CRT height (matches BBC & VIC)."""
+        unit_w, unit_h = self.WIN_UNIT_W, self.WIN_UNIT_H
         b2 = self.border_px * 2
-        pf_w = max(320, int(target_win_w) - b2)
+        pf_w = max(unit_w, int(target_win_w) - b2)
         if self.integer_scale:
             k = max(1, int(round(pf_w / unit_w)))
             pf_w = unit_w * k
             pf_h = unit_h * k
         else:
-            pf_h = max(160, int(round(pf_w * unit_h / max(1, unit_w))))
+            pf_h = max(unit_h, int(round(pf_w * unit_h / max(1, unit_w))))
         nw, nh = pf_w + b2, pf_h + b2
         self._last_aspect_unit = (unit_w, unit_h)
         if tuple(self.window.size) != (nw, nh):
@@ -684,10 +683,10 @@ class PygameVICBackend:
         return (int(nw), int(nh))
 
     def snap_window_to_playfield(self):
-        """Snap window cleanly to nearest exact integer playfield size + exact permanent pixel border."""
+        """Snap window cleanly to nearest exact integer 320x256 CRT size + permanent border."""
         win_w, win_h = self.window.size
         b2 = self.border_px * 2
-        _tex, _sw, _sh, unit_w, unit_h = self._active_mode_geometry()
+        unit_w, unit_h = self.WIN_UNIT_W, self.WIN_UNIT_H
         pf_w = max(unit_w, win_w - b2)
         k = max(1, int(round(pf_w / unit_w)))
         nw = unit_w * k + b2
@@ -1924,37 +1923,16 @@ class PygameHost:
         return True
 
     def _install_console_move_watch(self):
-        """Watch SDL_WINDOWEVENT_MOVED live so companion windows glide with Console during title-bar drag."""
-        lib = _get_sdl2_lib()
-        if lib is None or not hasattr(lib, "_EVENT_FILTER"):
-            return
-        try:
-            ser_id = self.serial_console.window.id
-
-            def _watch(_userdata, ev_ptr):
-                try:
-                    ev = ev_ptr.contents
-                    # SDL_WINDOWEVENT (0x200), SDL_WINDOWEVENT_MOVED (4)
-                    if ev.type == 0x200 and ev.event == 4 and ev.windowID == ser_id:
-                        self._apply_serial_move_delta(ev.data1, ev.data2)
-                except Exception:
-                    pass
-                return 1
-
-            self._event_watch_cb = lib._EVENT_FILTER(_watch)
-            lib.SDL_AddEventWatch(self._event_watch_cb, None)
-        except Exception:
-            self._event_watch_cb = None
+        """
+        Disabled: registering a Python ctypes CFUNCTYPE via SDL_AddEventWatch
+        runs inside Win32 WndProc / SDL_PushEvent on every keypress and mouse move,
+        which can deadlock or corrupt SDL2 on Windows. Console movement is tracked
+        safely on the main thread in poll_events().
+        """
+        self._event_watch_cb = None
 
     def _remove_console_move_watch(self):
-        if self._event_watch_cb is not None:
-            lib = _get_sdl2_lib()
-            if lib is not None and hasattr(lib, "SDL_DelEventWatch"):
-                try:
-                    lib.SDL_DelEventWatch(self._event_watch_cb, None)
-                except Exception:
-                    pass
-            self._event_watch_cb = None
+        self._event_watch_cb = None
 
     def _sync_console_height(self):
         """Make Serial Console outer height match Screen + LCD/LED height flush (0 px gap)."""
@@ -2267,6 +2245,23 @@ class PygameHost:
     def _handle_keydown(self, event):
         key = event.key
         mods = event.mod
+
+        # Ignore bare modifier keys (CTRL, SHIFT, ALT, GUI, Caps/Num/Scroll Lock)
+        if key in (
+            pygame.K_LCTRL,
+            pygame.K_RCTRL,
+            pygame.K_LSHIFT,
+            pygame.K_RSHIFT,
+            pygame.K_LALT,
+            pygame.K_RALT,
+            pygame.K_LGUI,
+            pygame.K_RGUI,
+            pygame.K_CAPSLOCK,
+            pygame.K_NUMLOCK,
+            pygame.K_SCROLLLOCK,
+            pygame.K_MODE,
+        ):
+            return
 
         # Emulator control hotkeys
         if key == pygame.K_F5:

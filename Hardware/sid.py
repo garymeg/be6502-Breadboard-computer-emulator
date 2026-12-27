@@ -225,8 +225,9 @@ class SID:
 
         self._audio_channel = None
         self._audio_channels = 1
-        self._audio_thread = None
-        self._stop_event = threading.Event()
+        self._snd_prev = None
+        self._snd_playing = None
+        self._snd_queued = None
         self._audio_enabled = False
         if enable_audio and np is not None:
             self._init_audio()
@@ -240,7 +241,7 @@ class SID:
                     frequency=self.sample_rate,
                     size=-16,
                     channels=1,
-                    buffer=self.chunk_size,
+                    buffer=max(self.chunk_size, 1024),
                 )
             init_info = pygame.mixer.get_init()
             if not init_info:
@@ -250,38 +251,55 @@ class SID:
             self.cycles_per_sample = self.clock_hz / float(self.sample_rate)
             self._audio_channels = int(actual_ch)
             self._audio_channel = pygame.mixer.Channel(0)
-            self._stop_event.clear()
             self._audio_enabled = True
-            self._audio_thread = threading.Thread(
-                target=self._audio_feeder_loop,
-                name="BE6502-SID-Audio",
-                daemon=True,
-            )
-            self._audio_thread.start()
         except Exception as e:
             print("[SID] Audio init skipped (running silent):", e)
             self._audio_channel = None
             self._audio_enabled = False
 
-    def _audio_feeder_loop(self):
+    def pump_audio(self):
+        """
+        Feed audio chunks to pygame.mixer safely on the main thread (called at ~60 Hz).
+        Keeps strong references to active/queued Sound objects so SDL_mixer never reads freed memory.
+        """
+        if not self._audio_enabled or np is None:
+            return
+        ch = self._audio_channel
+        if ch is None:
+            return
         import pygame
 
-        chunk_samples = max(self.chunk_size, 1024)
-        while not self._stop_event.is_set():
-            ch = self._audio_channel
-            if ch is None or not pygame.mixer.get_init():
-                break
-            try:
-                if not ch.get_busy():
-                    pcm = self._render_pcm_bytes(chunk_samples)
-                    ch.play(pygame.mixer.Sound(buffer=pcm))
-                elif ch.get_queue() is None:
-                    pcm = self._render_pcm_bytes(chunk_samples)
-                    ch.queue(pygame.mixer.Sound(buffer=pcm))
-                else:
-                    self._stop_event.wait(0.006)
-            except Exception:
-                break
+        if not pygame.mixer.get_init():
+            return
+
+        # Keep chunk >= 2048 samples (~46 ms @ 44.1 kHz) so 60 Hz (16.6 ms) main-thread pumping never underruns
+        chunk_samples = max(self.chunk_size, 2048)
+        try:
+            if self._paused or self.master_vol == 0:
+                if ch.get_busy():
+                    ch.stop()
+                # Still advance Voice 3 oscillator/envelope so SID_OSC3 RNG stays live
+                dt_s = chunk_samples / float(self.sample_rate)
+                with self._lock:
+                    if not self._paused:
+                        self._render_voice(self.voices[2], None, None, chunk_samples, dt_s)
+                return
+
+            if not ch.get_busy():
+                pcm = self._render_pcm_bytes(chunk_samples)
+                snd = pygame.mixer.Sound(buffer=pcm)
+                self._snd_prev = self._snd_playing
+                self._snd_playing = snd
+                ch.play(snd)
+            if ch.get_queue() is None:
+                pcm = self._render_pcm_bytes(chunk_samples)
+                snd = pygame.mixer.Sound(buffer=pcm)
+                self._snd_prev = self._snd_playing
+                self._snd_playing = self._snd_queued or self._snd_playing
+                self._snd_queued = snd
+                ch.queue(snd)
+        except Exception:
+            pass
 
     def _render_pcm_bytes(self, n_samples):
         buf = np.empty(n_samples, dtype=np.int16)
@@ -307,11 +325,6 @@ class SID:
 
     def close(self):
         self._audio_enabled = False
-        self._stop_event.set()
-        t = self._audio_thread
-        self._audio_thread = None
-        if t is not None and t.is_alive():
-            t.join(timeout=0.3)
         ch = self._audio_channel
         self._audio_channel = None
         if ch is not None:
@@ -319,6 +332,9 @@ class SID:
                 ch.stop()
             except Exception:
                 pass
+        self._snd_prev = None
+        self._snd_playing = None
+        self._snd_queued = None
 
     def tick(self, cycles=1):
         """
