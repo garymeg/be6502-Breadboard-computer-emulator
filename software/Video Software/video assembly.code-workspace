@@ -1,0 +1,12 @@
+{
+	"folders": [
+		{
+			"path": "."
+		}
+	],
+	"settings": {
+		"kickassembler.assembler.option.binfile": true,
+		"kickassembler.assembler.option.outputDirectory": ".\\build",
+		"kickassembler.byteDumpFile": true
+	}
+}
