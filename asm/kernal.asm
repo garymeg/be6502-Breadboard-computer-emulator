@@ -78,8 +78,10 @@
 .label K_ZP_SAVE = $02F8  // Saved $F8-$FF ($02F8-$02FF)
 
 // Shared VIC / Math Page 2 Parameter Block ($02B6-$02BF)
-.label K_SPR_XL  = $02B6  // Sprite X low
-.label K_SPR_XH  = $02B7  // Sprite X high (bit 0)
+.label K_SPR_XL  = $02B6  // Sprite X low (also scratch K_BLK_NUM during tape I/O)
+.label K_SPR_XH  = $02B7  // Sprite X high (also scratch K_BLK_OFF during tape I/O)
+.label K_BLK_NUM = $02B6  // Active tape block counter (1 block = 1 page = 256 B)
+.label K_BLK_OFF = $02B7  // Byte offset within current block (0..255)
 .label K_SPR_Y   = $02B8  // Sprite Y
 .label K_SPR_CH  = $02B9  // Sprite glyph ($00-$FF)
 .label K_SPR_COL = $02BA  // Sprite color (0..15)
@@ -500,6 +502,7 @@ KTS_NM:
 
     // Stream data bytes [K_START .. K_START + K_LEN - 1]
     jsr K_CRC_INIT
+    jsr TAPE_BLK_INIT
     lda K_START_L
     sta K_PTR_L
     lda K_START_H
@@ -516,6 +519,7 @@ KTS_DATA:
     ldy #$00
     lda (K_PTR_L),y
     jsr TAPE_WR_BYTE
+    jsr TAPE_BLK_STEP
     inc K_PTR_L
     bne KTS_D1
     inc K_PTR_H
@@ -555,9 +559,76 @@ KTS_FIN:
     beq KTS_FIN
     jsr TAPE_EMIT_EDGE
     jsr TAPE_STOP
+    jsr TAPE_BLK_FINISH
 
     clc
     jmp K_REST_ZP
+
+// ============================================================================
+// Tape Page Block Counter ("BLOCK :- $xx\r", 1 block = 1 page = 256 bytes)
+// Fast 1-char-per-byte streaming (<= 61 cycles worst case) so pulse widths
+// remain 100% cycle-exact during both SAVE and LOAD.
+// ============================================================================
+TAPE_BLK_INIT:
+    stz K_BLK_NUM
+    stz K_BLK_OFF
+    rts
+
+TAPE_BLK_STEP:
+    ldx K_BLK_OFF
+    cpx #13
+    bcs TBS_ADV
+    cpx #10
+    bcc TBS_PFX
+    beq TBS_HI
+    cpx #11
+    beq TBS_LO
+    lda #$0D                    // Index 12: CR only (no LF while transferring)
+    bra TBS_OUT
+TBS_PFX:
+    lda KSTR_BLOCK,x            // Index 0..9: "BLOCK :- $"
+    bra TBS_OUT
+TBS_HI:
+    lda K_BLK_NUM
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    lda KSTR_HEX,x
+    bra TBS_OUT
+TBS_LO:
+    lda K_BLK_NUM
+    and #$0F
+    tax
+    lda KSTR_HEX,x
+TBS_OUT:
+    sta ACIA_DATA
+TBS_ADV:
+    inc K_BLK_OFF
+    bne TBS_DONE
+    inc K_BLK_NUM
+TBS_DONE:
+    rts
+
+// Flush remaining chars if final block < 13 bytes, then emit LF ($0A)
+TAPE_BLK_FINISH:
+    lda K_BLK_OFF
+    beq TBF_CHK_LF
+    cmp #13
+    bcs TBF_LF
+TBF_FL:
+    jsr TAPE_BLK_STEP
+    lda K_BLK_OFF
+    cmp #13
+    bcc TBF_FL
+TBF_LF:
+    lda #$0A                    // LF only when finished loading/saving
+    jmp K_CHROUT
+TBF_CHK_LF:
+    lda K_BLK_NUM
+    bne TBF_LF
+    rts
 
 // ============================================================================
 // Virtual Datasette Pulse Reader
@@ -587,9 +658,15 @@ TRP_GOT:
     clc
     rts
 
-// Wait for >=2 consecutive LONG pulses, then capture the first non-LONG pulse
-// into K_BITBUF (K_HAS_BIT=1). Returns C=0 on sync, C=1 on EOT.
+// Wait for >=2 consecutive LONG pulses (or >=1 via TAPE_WAIT_SYNC1), then
+// capture the first non-LONG pulse into K_BITBUF (K_HAS_BIT=1).
 TAPE_WAIT_SYNC:
+    lda #$02
+    bra TWS_START
+TAPE_WAIT_SYNC1:
+    lda #$01
+TWS_START:
+    sta K_T1  // Minimum required LONG pulses
     stz K_T0  // Consecutive LONG count
 TWS_L:
     jsr TAPE_RD_PULSE
@@ -600,8 +677,8 @@ TWS_L:
     bra TWS_L
 TWS_NON_LONG:
     ldy K_T0
-    cpy #$02
-    bcs TWS_OK  // Had >=2 LONG pulses; A is bit 7 of next byte!
+    cpy K_T1
+    bcs TWS_OK  // Had enough LONG pulses; A is bit 7 of next byte!
     stz K_T0  // False alarm (leader SHORTs), keep hunting
     bra TWS_L
 TWS_OK:
@@ -660,6 +737,7 @@ K_TAPE_READ_CORE:
     jsr K_SAVE_ZP
     stz K_ERR
     stz K_HAS_BIT
+    jsr TAPE_BLK_INIT
 
     // Configure VIA pins & check TAPE_SENSE (PA3) before starting motor
     jsr TAPE_INIT_PINS
@@ -771,10 +849,7 @@ KTL_ERR_CRC_J:
     jmp KTL_ERR_CRC
 
 KTL_MID_SYNC:
-    jsr TAPE_WAIT_SYNC
-    bcs KTL_ERR_SYNC_J
-
-    // Determine destination address: override (K_FLAGS bit 0) or header start
+    // Determine destination start & inclusive end address right from header!
     lda K_FLAGS
     and #$01
     bne KTL_USE_OV
@@ -783,6 +858,59 @@ KTL_MID_SYNC:
     lda K_HDR_ST_H
     sta K_START_H
 KTL_USE_OV:
+    // Compute inclusive K_END = K_START + K_HDR_LN - 1
+    clc
+    lda K_START_L
+    adc K_HDR_LN_L
+    sta K_END_L
+    lda K_START_H
+    adc K_HDR_LN_H
+    sta K_END_H
+    sec
+    lda K_END_L
+    sbc #$01
+    sta K_END_L
+    lda K_END_H
+    sbc #$00
+    sta K_END_H
+
+    // Print "FOUND <name> ($xxxx-$yyyy)\r\n" quickly (< 500 cyc, before LONG #1 @ 640!)
+    jsr K_FAST_PRINT_FOUND
+
+    // Catch Mid-Sync LONG #1 pulse (arrives at 640 cycles)
+    jsr TAPE_RD_PULSE
+    bcs KTL_ERR_SYNC_J2
+    cmp #$02
+    bcc KTL_ERR_SYNC_J2
+
+    // Print "LOADING...\r\n" or "VERIFYING...\r\n" (< 210 cyc, before LONG #2 @ 640!)
+    lda K_FLAGS
+    and #$02
+    bne KTL_PR_VER
+    ldx #$00
+KTL_PR_LD:
+    lda KSTR_LOADING,x
+    beq KTL_PR_DN
+    sta ACIA_DATA
+    inx
+    bra KTL_PR_LD
+KTL_PR_VER:
+    ldx #$00
+KTL_PR_VL:
+    lda KSTR_VERIFYING,x
+    beq KTL_PR_DN
+    sta ACIA_DATA
+    inx
+    bra KTL_PR_VL
+KTL_PR_DN:
+
+    // Catch Mid-Sync LONG #2 + first bit of data byte 0
+    jsr TAPE_WAIT_SYNC1
+    bcc KTL_START_DATA
+KTL_ERR_SYNC_J2:
+    jmp KTL_ERR_SYNC
+
+KTL_START_DATA:
     lda K_START_L
     sta K_PTR_L
     lda K_START_H
@@ -820,6 +948,7 @@ KTL_VER_CMP:
     lda #$04  // ERR 4: VERIFY MISMATCH
     sta K_ERR
 KTL_D_ADV:
+    jsr TAPE_BLK_STEP
     inc K_PTR_L
     bne KTL_D1
     inc K_PTR_H
@@ -847,6 +976,7 @@ KTL_DATA_CRC:
 
     // Success! Stop motor (auto-rewinds) and compute inclusive K_END = K_PTR - 1
     jsr TAPE_STOP
+    jsr TAPE_BLK_FINISH
     sec
     lda K_PTR_L
     sbc #$01
@@ -869,6 +999,7 @@ KTL_ERR_CRC:
     sta K_ERR
 KTL_STOP_FAIL:
     jsr TAPE_STOP
+    jsr TAPE_BLK_FINISH
 KTL_FAIL:
     sec
     jmp K_REST_ZP
@@ -958,6 +1089,70 @@ KPTE_VER:
     ldy #>KSTR_ERR_VER
     jmp K_PUTSTR
 
+// Fast cycle-tight header printout (< 485 cyc) between Header CRC & Mid-Sync LONG #1:
+//   "FOUND <name> ($xxxx-$yyyy)\r\n"
+K_FAST_PRINT_FOUND:
+    ldx #$00
+KFPF_F:
+    lda KSTR_FOUND,x
+    beq KFPF_N0
+    sta ACIA_DATA
+    inx
+    bra KFPF_F
+KFPF_N0:
+    lda K_HDR_NAME
+    beq KFPF_ADR
+    ldx #$00
+KFPF_N:
+    lda K_HDR_NAME,x
+    beq KFPF_SP
+    sta ACIA_DATA
+    inx
+    bra KFPF_N
+KFPF_SP:
+    lda #' '
+    sta ACIA_DATA
+KFPF_ADR:
+    lda #'('
+    sta ACIA_DATA
+    lda #'$'
+    sta ACIA_DATA
+    lda K_START_H
+    jsr K_FAST_HEX
+    lda K_START_L
+    jsr K_FAST_HEX
+    lda #'-'
+    sta ACIA_DATA
+    lda #'$'
+    sta ACIA_DATA
+    lda K_END_H
+    jsr K_FAST_HEX
+    lda K_END_L
+    jsr K_FAST_HEX
+    lda #')'
+    sta ACIA_DATA
+    lda #$0D
+    sta ACIA_DATA
+    lda #$0A
+    sta ACIA_DATA
+    rts
+
+K_FAST_HEX:
+    pha
+    lsr
+    lsr
+    lsr
+    lsr
+    tax
+    lda KSTR_HEX,x
+    sta ACIA_DATA
+    pla
+    and #$0F
+    tax
+    lda KSTR_HEX,x
+    sta ACIA_DATA
+    rts
+
 K_PRINT_FOUND:
     ldx #<KSTR_FOUND
     ldy #>KSTR_FOUND
@@ -1028,15 +1223,14 @@ K_BASIC_LOAD:
     lda #$01
     sta K_FLAGS
 
-    ldx #<KSTR_LOADING
-    ldy #>KSTR_LOADING
+    ldx #<KSTR_SEARCHING
+    ldy #>KSTR_SEARCHING
     jsr K_PUTSTR
     jsr K_TAPE_LOAD
     bcc KBL_OK
     jsr K_PRINT_TAPE_ERR
     jmp BAS_CHRGOT
 KBL_OK:
-    jsr K_PRINT_FOUND
     // Update VARTAB = K_END + 1 = TXTTAB + K_LEN
     clc
     lda K_END_L
@@ -1045,8 +1239,70 @@ KBL_OK:
     lda K_END_H
     adc #$00
     sta BAS_VARTAB+1
-    jsr BAS_FIXLNKS  // Relink BASIC line pointers
+    jsr K_SAFE_RELINK  // Relink BASIC lines safely (never hangs on raw binaries!)
     jmp BAS_CLEARC  // Reset ARYTAB/STREND/FRETOP & return to BASIC prompt
+
+// Safe bounded BASIC line relinker:
+// Only relinks if loaded data starts with a plausible BASIC link pointer
+// (high byte in [TXTTAB_H .. VARTAB_H]), and stops safely if any line lacks a
+// $00 terminator within 250 bytes or reaches VARTAB (prevents hang on raw bins).
+K_SAFE_RELINK:
+    jsr K_SAVE_ZP
+    lda BAS_TXTTAB
+    sta K_PTR_L
+    lda BAS_TXTTAB+1
+    sta K_PTR_H
+    // Validate first link high byte is within loaded RAM [TXTTAB_H .. VARTAB_H]
+    ldy #$01
+    lda (K_PTR_L),y
+    beq KSR_DONE        // Empty BASIC program ($00, $00)
+    cmp BAS_TXTTAB+1
+    bcc KSR_DONE        // Link points below TXTTAB -> raw binary, skip relink
+    cmp BAS_VARTAB+1
+    beq KSR_LOOP
+    bcs KSR_DONE        // Link points past VARTAB -> raw binary, skip relink
+KSR_LOOP:
+    // Stop if K_PTR >= BAS_VARTAB
+    lda K_PTR_H
+    cmp BAS_VARTAB+1
+    bcc KSR_CHK_END
+    bne KSR_DONE
+    lda K_PTR_L
+    cmp BAS_VARTAB
+    bcs KSR_DONE
+KSR_CHK_END:
+    ldy #$01
+    lda (K_PTR_L),y
+    beq KSR_DONE        // Reached $00, $00 end-of-BASIC-program marker!
+    // Scan from offset 4 for $00 end-of-line marker (bounded to Y <= $FD)
+    ldy #$04
+KSR_SCAN:
+    iny
+    beq KSR_DONE        // Wrapped 256 bytes without $00 -> raw binary, abort!
+    lda (K_PTR_L),y
+    bne KSR_SCAN
+    // Next line address = K_PTR + Y + 1
+    iny
+    beq KSR_DONE
+    tya
+    clc
+    adc K_PTR_L
+    tax
+    lda K_PTR_H
+    adc #$00
+    // Store relinked next-line pointer at (K_PTR)+0, (K_PTR)+1
+    pha
+    ldy #$00
+    txa
+    sta (K_PTR_L),y
+    pla
+    iny
+    sta (K_PTR_L),y
+    stx K_PTR_L
+    sta K_PTR_H
+    bra KSR_LOOP
+KSR_DONE:
+    jmp K_REST_ZP
 
 // ============================================================================
 // KERNAL Strings
@@ -1060,12 +1316,22 @@ KSTR_SAVING:
 KSTR_SAVED:
     .text "SAVED"
         .byte $0D, $0A, 0
+KSTR_SEARCHING:
+    .text "SEARCHING..."
+        .byte $0D, $0A, 0
 KSTR_LOADING:
     .text "LOADING..."
+        .byte $0D, $0A, 0
+KSTR_VERIFYING:
+    .text "VERIFYING..."
         .byte $0D, $0A, 0
 KSTR_FOUND:
     .text "FOUND "
     .byte 0
+KSTR_BLOCK:
+    .text "BLOCK :- $"
+KSTR_HEX:
+    .text "0123456789ABCDEF"
 KSTR_ERR_NT:
     .text "?NO TAPE"
         .byte $0D, $0A, 0

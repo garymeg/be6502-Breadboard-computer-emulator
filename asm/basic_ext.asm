@@ -68,8 +68,36 @@
 
 .label B_CHKCOM = CHKCOM
 .label B_GETBYT = GETBYT
+.label B_PARCHK = PARCHK
 .label B_RELINK = RELINK_LINES
 .label B_CLEARC = CLEARC
+.label B_OUTDO  = OUTDO
+
+// Tokenized Extension Keywords ($C5-$DA, right after MS BASIC TOKEN_GO = $C4)
+.label EXT_TOK_BASE = $C5
+.label TOK_CALL     = $C5
+.label TOK_MON      = $C6
+.label TOK_EXIT     = $C7
+.label TOK_CLS      = $C8
+.label TOK_COLOR    = $C9
+.label TOK_LOCATE   = $CA
+.label TOK_PLOT     = $CB
+.label TOK_SPRITE   = $CC
+.label TOK_MODE     = $CD
+.label TOK_VSYNC    = $CE
+.label TOK_OLD      = $CF
+.label TOK_SOUND    = $D0
+.label TOK_MUTE     = $D1
+.label TOK_LIFE     = $D2
+.label TOK_SNAKE    = $D3
+.label TOK_INVADERS = $D4
+.label TOK_TETRIS   = $D5
+.label TOK_CHEDIT   = $D6
+.label TOK_DIAG     = $D7
+.label NUM_EXT_STMTS = 19       // $C5..$D7 dispatched via O(1) BEX_CMD_JMPTBL
+.label TOK_KEY      = $D8
+.label TOK_HEXSTR   = $D9
+.label TOK_BINSTR   = $DA
 
 // BASIC Extension Zero-Page Workspace ($DF-$EE, unused by BASIC/Monitor/KERNAL)
 .label BEX_P_L = $DF  // Inline assembler PC low
@@ -98,9 +126,29 @@
 // ============================================================================
 // 1. BASIC Statement Dispatcher Hook (patched at NEWSTT2 $86A5)
 //    On entry: A = first non-space byte of statement at (TXTPTR), Z set if 0.
+//    O(1) jump-table dispatch for all tokenized extension statements ($C5-$D7),
+//    plus '\' instant number converter, '[' inline asm, and '>$'/'<$' helpers.
 // ============================================================================
 BEX_EXEC_STMT:
     beq BEX_PASS_STMT
+    cmp #EXT_TOK_BASE
+    bcc BES_CHK_SYM
+    sec
+    sbc #EXT_TOK_BASE
+    cmp #NUM_EXT_STMTS
+    bcs BEX_PASS_STMT           // $D8+ are functions, not statements
+    asl
+    tax
+    phx
+    jsr B_CHRGET                // Advance TXTPTR past 1-byte token & skip spaces
+    plx
+    jmp (BEX_CMD_JMPTBL,x)
+
+BES_CHK_SYM:
+    cmp #$5C                    // '\' Instant Number Converter (\10, \$10, \%00000110)
+    bne BES_CHK_ASM
+    jmp BEX_STMT_CONV
+BES_CHK_ASM:
     cmp #'['
     bne BES_CHK_GT
     jmp BEX_INLINE_ASM
@@ -110,143 +158,48 @@ BES_CHK_GT:
     jmp BEX_STMT_GT
 BES_CHK_LT:
     cmp #TOK_LESS
-    bne BES_CHK_CALL
+    bne BEX_PASS_STMT
     jmp BEX_STMT_LT
-BES_CHK_CALL:
-    cmp #'C'
-    beq BES_TRY_CALL
-    cmp #'c'
-    beq BES_TRY_CALL
-    cmp #'M'
-    bne BES_CHK_MLC
-    jmp BES_TRY_MON_TOK
-BES_CHK_MLC:
-    cmp #'m'
-    bne BES_CHK_EX
-    jmp BES_TRY_MON_LC
-BES_CHK_EX:
-    cmp #'E'
-    beq BES_J_EXIT
-    cmp #'e'
-    beq BES_J_EXIT
-    jmp BEX_TRY_EXT_KW
-BES_J_EXIT:
-    jmp BES_TRY_EXIT
 BEX_PASS_STMT:
+    sec                         // EXECUTE_STATEMENT requires C=1 (and preserves Z!)
     jmp B_EXEC_STMT
 
-// Check if statement starts with "CALL" followed by non-alphanumeric char
-BES_TRY_CALL:
-    ldy #$01
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'A'
-    bne BES_TRY_EXT_FALL
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'L'
-    bne BES_TRY_EXT_FALL
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'L'
-    bne BES_TRY_EXT_FALL
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_ISALNUM
-    bcc BES_DO_CALL
-BES_TRY_EXT_FALL:
-    jmp BEX_TRY_EXT_KW
-BES_DO_CALL:
+// O(1) Jump Table for Tokenized Extension Statements ($C5-$D7)
+BEX_CMD_JMPTBL:
+    .word BEX_CMD_CALL          // $C5: CALL
+    .word BEX_CMD_MON           // $C6: MON
+    .word BEX_CMD_MON           // $C7: EXIT
+    .word BEX_CMD_CLS           // $C8: CLS
+    .word BEX_CMD_COLOR         // $C9: COLOR
+    .word BEX_CMD_LOCATE        // $CA: LOCATE
+    .word BEX_CMD_PLOT          // $CB: PLOT
+    .word BEX_CMD_SPRITE        // $CC: SPRITE
+    .word BEX_CMD_MODE          // $CD: MODE
+    .word BEX_CMD_VSYNC         // $CE: VSYNC
+    .word BEX_CMD_OLD           // $CF: OLD
+    .word BEX_CMD_SOUND         // $D0: SOUND
+    .word BEX_CMD_MUTE          // $D1: MUTE
+    .word BEX_CMD_LIFE          // $D2: LIFE
+    .word BEX_CMD_SNAKE         // $D3: SNAKE
+    .word BEX_CMD_INVADERS      // $D4: INVADERS
+    .word BEX_CMD_TETRIS        // $D5: TETRIS
+    .word BEX_CMD_CHEDIT        // $D6: CHEDIT
+    .word BEX_CMD_DIAG          // $D7: DIAG
 
-    // Advance TXTPTR past "CALL" (4 bytes) and fetch next non-space char
-    clc
-    lda B_TXTPTR
-    adc #$04
-    sta B_TXTPTR
-    bcc BES_C1
-    inc B_TXTPTR+1
-BES_C1:
-    jsr B_CHRGOT
-    jsr B_FRMNUM  // Evaluate address expression -> FAC
-    jsr B_GETADR  // Convert unsigned 0..65535 -> $11/$12 (B_LINNUM)
-    jsr BEX_DO_CALL  // Call user machine code; returns here on RTS
-    jmp B_CHRGOT  // Resync BASIC parser and return to NEWSTT
+// --- CALL addr: Execute machine-code subroutine via JSR ---
+BEX_CMD_CALL:
+    jsr B_FRMNUM                // Evaluate address expression -> FAC
+    jsr B_GETADR                // Convert unsigned 0..65535 -> $11/$12 (B_LINNUM)
+    jsr BEX_DO_CALL             // Call user machine code; returns here on RTS
+    jmp B_CHRGOT                // Resync BASIC parser and return to NEWSTT
 
 BEX_DO_CALL:
     jmp (B_LINNUM)
 
-// Check "MON" (tokenized by MS BASIC as 'M' + TOK_ON $90)
-BES_TRY_MON_TOK:
-    ldy #$01
-    lda (B_TXTPTR),y
-    cmp #TOK_ON
-    bne BES_TRY_MON_LC  // Fallback in case untokenized uppercase "MON"
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_ISALNUM
-    bcs BES_PASS_MON  // e.g. MONTH = 5 -> treat as normal variable
-    lda #$02
-    bra BES_DO_MON
-
-// Check untokenized "mon" / "MON" (3 bytes)
-BES_TRY_MON_LC:
-    ldy #$01
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'O'
-    bne BES_PASS_MON
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'N'
-    bne BES_PASS_MON
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_ISALNUM
-    bcs BES_PASS_MON
-    lda #$03
-    bra BES_DO_MON
-
-// Check "EXIT" / "exit" (4 bytes)
-BES_TRY_EXIT:
-    ldy #$01
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'X'
-    bne BES_PASS_MON
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'I'
-    bne BES_PASS_MON
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'T'
-    bne BES_PASS_MON
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_ISALNUM
-    bcs BES_PASS_MON
-    lda #$04
-
-// Advance TXTPTR by A bytes, enter Monitor (clears screen & prints regs);
-// typing 'G' in Monitor resumes BASIC right here!
-BES_DO_MON:
-    clc
-    adc B_TXTPTR
-    sta B_TXTPTR
-    bcc BES_M1
-    inc B_TXTPTR+1
-BES_M1:
-    jsr B_CHRGOT
+// --- MON / EXIT: Enter Action Replay Monitor (G resumes BASIC) ---
+BEX_CMD_MON:
     jsr MON_FROM_BASIC
     jmp B_CHRGOT
-
-BES_PASS_MON:
-    jmp BEX_TRY_EXT_KW
 
 // ============================================================================
 // 2. BASIC Expression Primary Hook (patched at FRM_ELEMENT $8C85)
@@ -269,12 +222,17 @@ BFE_CHK_LT:
     bne BFE_CHK_KEY
     jmp BEX_EVAL_LT
 BFE_CHK_KEY:
-    cmp #'K'
-    beq BFE_TRY_KEY
-    cmp #'k'
-    bne BFE_NORM
-BFE_TRY_KEY:
+    cmp #TOK_KEY
+    bne BFE_CHK_HEXF
     jmp BEX_EVAL_KEY
+BFE_CHK_HEXF:
+    cmp #TOK_HEXSTR
+    bne BFE_CHK_BINF
+    jmp BEX_EVAL_HEXSTR
+BFE_CHK_BINF:
+    cmp #TOK_BINSTR
+    bne BFE_NORM
+    jmp BEX_EVAL_BINSTR
 BFE_NORM:
     jsr B_ISLETC
     jmp B_FRM_CONT
@@ -456,8 +414,8 @@ BEBL_OK:
     jsr BEX_U16_TO_FAC
     jmp B_CHRGOT
 
-// Format BEX_VAL_L/H into BEX_BUF as "$XX" (if hi==0) or "$XXXX", null-term
-// Returns length in A.
+// Format BEX_VAL_L/H into BEX_BUF as "$XX" (8-bit if hi==0) or "$XXXX" (16-bit)
+// BEX_FMT_HEX16 always formats all 4 hex digits ("$XXXX"). Returns length in A.
 BEX_FMT_HEX:
     ldx #$00
     lda #'$'
@@ -472,6 +430,15 @@ BFH_LO:
     stz BEX_BUF,x
     txa
     rts
+
+BEX_FMT_HEX16:
+    ldx #$00
+    lda #'$'
+    sta BEX_BUF,x
+    inx
+    lda BEX_VAL_H
+    jsr BEX_PUT_HEX_BUF
+    bra BFH_LO
 
 BEX_PUT_HEX_BUF:
     pha
@@ -498,7 +465,7 @@ BNA_D:
     rts
 
 // Format BEX_VAL_L/H into BEX_BUF as "%XXXXXXXX" (8-bit) or "%XXXXXXXXXXXXXXXX" (16-bit)
-// Returns length in A.
+// BEX_FMT_BIN16 always formats all 16 binary bits. Returns length in A.
 BEX_FMT_BIN:
     ldx #$00
     lda #'%'
@@ -513,6 +480,15 @@ BFB_LO:
     stz BEX_BUF,x
     txa
     rts
+
+BEX_FMT_BIN16:
+    ldx #$00
+    lda #'%'
+    sta BEX_BUF,x
+    inx
+    lda BEX_VAL_H
+    jsr BEX_PUT_BIN_BUF
+    bra BFB_LO
 
 BEX_PUT_BIN_BUF:
     sta BEX_T0
@@ -613,8 +589,114 @@ BPBS_NO:
     rts
 
 // ============================================================================
-// 3. Converters: >$ (Dec->Hex), <$ (Hex->Dec), >% (Dec->Bin), <% (Bin->Dec)
+// 3. Converters: \10 / \$10 / \%00000110, HEX$(), BIN$(), >$, <$, >%, <%
 // ============================================================================
+
+// Instant Number Converter Statement: \10  |  \$10  |  \%00000110 (8 & 16-bit!)
+// Displays the OTHER two bases:
+//   \10          -> $0A  %00001010       (\4096 -> $1000  %0001000000000000)
+//   \$10         -> 16  %00010000        (\$1234 -> 4660  %0001001000110100)
+//   \%00000110   -> 6  $06               (\%0001000000000110 -> 4102  $1006)
+BEX_STMT_CONV:
+    jsr B_CHRGET                // Skip '\' (and any spaces)
+    cmp #'$'
+    beq BSC_HEX
+    cmp #'%'
+    beq BSC_BIN
+
+    // Decimal / expression -> print HEX and BIN
+    jsr B_FRMNUM
+    jsr B_GETADR                // A = hi, Y = lo
+    sty BEX_VAL_L
+    sta BEX_VAL_H
+    jsr BEX_FMT_HEX
+    jsr BEX_PRINT_BUF
+    jsr BEX_PRINT_2SP
+    jsr BEX_FMT_BIN
+    jsr BEX_PRINT_BUF
+    jsr KRN_PUTCRLF
+    jmp B_CHRGOT
+
+BSC_HEX:
+    jsr BEX_INC_TXTPTR          // Skip '$'
+    jsr BEX_PARSE_HEX_TXTPTR    // -> BEX_VAL_L/H, BEX_T0 = digit count
+    bcs BSC_HEX_OK
+    jmp B_SYNERR
+BSC_HEX_OK:
+    lda BEX_T0
+    pha                         // >2 hex digits forces 16-bit binary output
+    lda BEX_VAL_H
+    ldx BEX_VAL_L
+    jsr B_LINPRT
+    jsr BEX_PRINT_2SP
+    pla
+    cmp #$03
+    bcs BSC_H16
+    jsr BEX_FMT_BIN
+    bra BSC_HP
+BSC_H16:
+    jsr BEX_FMT_BIN16
+BSC_HP:
+    jsr BEX_PRINT_BUF
+    jsr KRN_PUTCRLF
+    jmp B_CHRGOT
+
+BSC_BIN:
+    jsr BEX_INC_TXTPTR          // Skip '%'
+    jsr BEX_PARSE_BIN_TXTPTR    // -> BEX_VAL_L/H, BEX_T0 = bit count
+    bcs BSC_BIN_OK
+    jmp B_SYNERR
+BSC_BIN_OK:
+    lda BEX_T0
+    pha                         // >8 binary digits forces 16-bit hex output
+    lda BEX_VAL_H
+    ldx BEX_VAL_L
+    jsr B_LINPRT
+    jsr BEX_PRINT_2SP
+    pla
+    cmp #$09
+    bcs BSC_B16
+    jsr BEX_FMT_HEX
+    bra BSC_BP
+BSC_B16:
+    jsr BEX_FMT_HEX16
+BSC_BP:
+    jsr BEX_PRINT_BUF
+    jsr KRN_PUTCRLF
+    jmp B_CHRGOT
+
+BEX_PRINT_BUF:
+    lda #<BEX_BUF
+    ldy #>BEX_BUF
+    jmp B_STROUT
+
+BEX_PRINT_2SP:
+    lda #' '
+    jsr B_OUTDO
+    lda #' '
+    jmp B_OUTDO
+
+// Tokenized Function: HEX$(expr) -> "$XX" (8-bit) or "$XXXX" (16-bit)
+BEX_EVAL_HEXSTR:
+    jsr B_CHRGET                // Advance past TOK_HEXSTR ($D9)
+    jsr B_PARCHK                // Parse (expr) -> FAC
+    jsr B_CHKNUM
+    jsr B_GETADR                // A = hi, Y = lo
+    sty BEX_VAL_L
+    sta BEX_VAL_H
+    jsr BEX_FMT_HEX
+    jmp BEX_RETURN_BUF_STR
+
+// Tokenized Function: BIN$(expr) -> "%XXXXXXXX" (8-bit) or "%XXXXXXXXXXXXXXXX"
+BEX_EVAL_BINSTR:
+    jsr B_CHRGET                // Advance past TOK_BINSTR ($DA)
+    jsr B_PARCHK                // Parse (expr) -> FAC
+    jsr B_CHKNUM
+    jsr B_GETADR                // A = hi, Y = lo
+    sty BEX_VAL_L
+    sta BEX_VAL_H
+    jsr BEX_FMT_BIN
+    jmp BEX_RETURN_BUF_STR
 
 // Statement: >$ expr  or  >% expr
 BEX_STMT_GT:
@@ -1024,7 +1106,9 @@ BDS_SKIP_CMT:
     bra BDS_SKIP_CMT
 
 BDS_DETOK:
-    // Expand BASIC token A ($80+) from B_TOKEN_TBL ($8087)
+    // Expand BASIC token A ($80-$C4 via B_TOKEN_TBL, $C5-$DA via BEX_TOK_NAMES)
+    cmp #EXT_TOK_BASE
+    bcs BDS_DETOK_EXT
     sec
     sbc #$80
     sta BEX_T1  // Token countdown
@@ -1032,6 +1116,16 @@ BDS_DETOK:
     sta BEX_PTR_L
     lda #>B_TOKEN_TBL
     sta BEX_PTR_H
+    bra BDT_FIND_GO
+BDS_DETOK_EXT:
+    sec
+    sbc #EXT_TOK_BASE
+    sta BEX_T1
+    lda #<BEX_TOK_NAMES
+    sta BEX_PTR_L
+    lda #>BEX_TOK_NAMES
+    sta BEX_PTR_H
+BDT_FIND_GO:
     ldy #$00
 BDT_FIND:
     lda BEX_T1
@@ -2298,153 +2392,165 @@ KW_ASCIIZ:
 // ============================================================================
 // 5. Table-Driven BASIC VIC, Sprite, Game & Easter-Egg Extensions
 // ============================================================================
-BEX_TRY_EXT_KW:
-    lda #<BEX_KW_TABLE
-    sta BEX_PTR_L
-    lda #>BEX_KW_TABLE
-    sta BEX_PTR_H
-BTEK_ENTRY:
-    ldy #$00
-    lda (BEX_PTR_L),y
-    beq BTEK_NONE       // End of table
-    sta BEX_T0          // BEX_T0 = keyword byte length
-    // Compare BEX_T0 bytes against (B_TXTPTR)
-    ldy #$00
-BTEK_CMP:
-    cpy BEX_T0
-    beq BTEK_BOUND
-    iny
-    lda (BEX_PTR_L),y   // expected byte (table offset Y = 1..len)
-    dey
-    bmi BTEK_RAW        // token byte >= $80 must match exact
-    sta BEX_T1
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp BEX_T1
-    bne BTEK_NEXT
-    iny
-    bra BTEK_CMP
-BTEK_RAW:
-    cmp (B_TXTPTR),y
-    bne BTEK_NEXT
-    iny
-    bra BTEK_CMP
-BTEK_BOUND:
-    // Require non-alphanumeric boundary (and not '$') so user vars stay safe
-    lda (B_TXTPTR),y
+// ============================================================================
+// 7. Extension Tokenizer Hook (L248C), LIST Detokenizer (L25E8) & Token Table
+// ============================================================================
+
+// Called from PARSE_INPUT_LINE (L248C):
+//   1. Copies $xxxx hex literals verbatim (so $DEF is never mangled to TOK_DEF)
+//   2. Tokenizes extension keywords ($C5-$DA) case-insensitively w/ boundary
+//   3. Falls back cleanly to standard MS BASIC cruncher (L248C_ORIG, $80-$C4)
+BEX_CRUNCH_HOOK:
+    lda INPUTBUFFERX,x
     cmp #'$'
-    beq BTEK_NEXT
-    jsr BEX_ISALNUM
-    bcs BTEK_NEXT
-    // Match! Read handler address at table offset len+1, len+2
-    ldy BEX_T0
+    bne BCH_TRY_EXT
+    lda INPUTBUFFERX+1,x
+    jsr BEX_CHAR_TO_HEX
+    bcc BCH_TRY_EXT
+    // Copy '$' + all immediately following hex digits verbatim
+    lda #'$'
     iny
-    lda (BEX_PTR_L),y
-    sta BEX_VAL_L
+    sta INPUTBUFFER-5,y
+    inx
+BCH_HEX_LP:
+    lda INPUTBUFFERX,x
+    jsr BEX_CHAR_TO_HEX
+    bcc BCH_HEX_DN
+    lda INPUTBUFFERX,x
     iny
-    lda (BEX_PTR_L),y
-    sta BEX_VAL_H
-    // Advance TXTPTR by keyword length and resync CHRGOT
-    clc
-    lda B_TXTPTR
-    adc BEX_T0
-    sta B_TXTPTR
-    bcc BTEK_GO
-    inc B_TXTPTR+1
-BTEK_GO:
-    jsr B_CHRGOT
-    jmp (BEX_VAL_L)
-BTEK_NEXT:
-    // Advance BEX_PTR by len + 3
-    lda BEX_T0
-    clc
-    adc #$03
-    adc BEX_PTR_L
+    sta INPUTBUFFER-5,y
+    inx
+    bra BCH_HEX_LP
+BCH_HEX_DN:
+    jmp L246C
+
+BCH_TRY_EXT:
+    sty STRNG2                  // Save output write offset Y
+    stx TXTPTR                  // Save input read offset X
+    lda #EXT_TOK_BASE           // Start at $C5
+    sta BEX_T0
+    lda #<BEX_TOK_NAMES
     sta BEX_PTR_L
-    bcc BTEK_ENTRY
+    lda #>BEX_TOK_NAMES
+    sta BEX_PTR_H
+
+BCH_NEXT_KW:
+    ldy #$00
+    lda (BEX_PTR_L),y
+    beq BCH_NO_MATCH
+    ldx TXTPTR
+BCH_CMP_LP:
+    lda (BEX_PTR_L),y
+    sta BEX_T1                  // Raw table byte (bit 7 = end of keyword)
+    and #$7F
+    sta BEX_T2                  // Expected uppercase char
+    lda INPUTBUFFERX,x
+    jsr BEX_UPCASE
+    cmp BEX_T2
+    bne BCH_SKIP_KW
+    bit BEX_T1
+    bmi BCH_CHK_BOUND
+    inx
+    iny
+    bra BCH_CMP_LP
+
+BCH_CHK_BOUND:
+    // Keywords ending in '$' (HEX$, BIN$) need no trailing boundary check
+    lda BEX_T2
+    cmp #'$'
+    beq BCH_MATCHED
+    // Alphabetic keywords require next char NOT to be alphanumeric or '$'
+    lda INPUTBUFFERX+1,x
+    cmp #'$'
+    beq BCH_SKIP_KW
+    jsr BEX_ISALNUM
+    bcs BCH_SKIP_KW
+
+BCH_MATCHED:
+    // X points to last char of matched keyword (L24AC will INX past it)
+    lda BEX_T0
+    jmp L24AA
+
+BCH_SKIP_KW:
+    ldy #$00
+BCH_SK_LP:
+    lda (BEX_PTR_L),y
+    php
+    inc BEX_PTR_L
+    bne BCH_SK1
     inc BEX_PTR_H
-    bra BTEK_ENTRY
-BTEK_NONE:
-    jsr B_CHRGOT
-    jmp B_EXEC_STMT
+BCH_SK1:
+    plp
+    bpl BCH_SK_LP
+    inc BEX_T0
+    bra BCH_NEXT_KW
 
-// Keyword Table: .byte len, <pattern>, .word handler
-BEX_KW_TABLE:
-    .byte 3
-    .text "CLS"
-    .word BEX_CMD_CLS
+BCH_NO_MATCH:
+    ldx TXTPTR
+    ldy STRNG2
+    jmp L248C_ORIG
 
-    .byte 4
-    .text "COL"
-    .byte TOK_OR
-    .word BEX_CMD_COLOR
+// Called from LIST (L25E8) when token byte A >= EXT_TOK_BASE ($C5)
+BEX_LIST_DETOK:
+    sty FORPNT
+    sec
+    sbc #EXT_TOK_BASE
+    tax                         // X = 0-based index into BEX_TOK_NAMES
+    lda #<BEX_TOK_NAMES
+    sta BEX_PTR_L
+    lda #>BEX_TOK_NAMES
+    sta BEX_PTR_H
+    ldy #$00
+BLD_FIND:
+    txa
+    beq BLD_PRINT
+BLD_SKIP:
+    lda (BEX_PTR_L),y
+    php
+    inc BEX_PTR_L
+    bne BLD_S1
+    inc BEX_PTR_H
+BLD_S1:
+    plp
+    bpl BLD_SKIP
+    dex
+    bra BLD_FIND
+BLD_PRINT:
+    lda (BEX_PTR_L),y
+    bmi BLD_LAST
+    jsr B_OUTDO
+    inc BEX_PTR_L
+    bne BLD_PRINT
+    inc BEX_PTR_H
+    bra BLD_PRINT
+BLD_LAST:
+    jmp L25CA                   // Masks bit 7, prints last char, restores Y
 
-    .byte 5
-    .text "COLOR"
-    .word BEX_CMD_COLOR
-
-    .byte 6
-    .text "LOCATE"
-    .word BEX_CMD_LOCATE
-
-    .byte 4
-    .text "PLOT"
-    .word BEX_CMD_PLOT
-
-    .byte 6
-    .text "SPRITE"
-    .word BEX_CMD_SPRITE
-
-    .byte 4
-    .text "MODE"
-    .word BEX_CMD_MODE
-
-    .byte 5
-    .text "VSYNC"
-    .word BEX_CMD_VSYNC
-
-    .byte 3
-    .text "OLD"
-    .word BEX_CMD_OLD
-
-    .byte 5
-    .text "SOUND"
-    .word BEX_CMD_SOUND
-
-    .byte 4
-    .text "MUTE"
-    .word BEX_CMD_MUTE
-
-    // Hidden Easter-Egg ROM Apps (documented in docs/)
-    .byte 3
-    .byte 'L', TOK_IF, 'E'
-    .word BEX_CMD_LIFE
-
-    .byte 4
-    .text "LIFE"
-    .word BEX_CMD_LIFE
-
-    .byte 5
-    .text "SNAKE"
-    .word BEX_CMD_SNAKE
-
-    .byte 8
-    .text "INVADERS"
-    .word BEX_CMD_INVADERS
-
-    .byte 6
-    .text "TETRIS"
-    .word BEX_CMD_TETRIS
-
-    .byte 6
-    .text "CHEDIT"
-    .word BEX_CMD_CHEDIT
-
-    .byte 4
-    .text "DIAG"
-    .word BEX_CMD_DIAG
-
-    .byte 0  // End of table
+// Extension Token Name Table ($C5-$DA; bit 7 set on last char, $00 terminated)
+BEX_TOK_NAMES:
+    .text "CAL";    .byte 'L' | $80     // $C5 CALL
+    .text "MO";     .byte 'N' | $80     // $C6 MON
+    .text "EXI";    .byte 'T' | $80     // $C7 EXIT
+    .text "CL";     .byte 'S' | $80     // $C8 CLS
+    .text "COLO";   .byte 'R' | $80     // $C9 COLOR
+    .text "LOCAT";  .byte 'E' | $80     // $CA LOCATE
+    .text "PLO";    .byte 'T' | $80     // $CB PLOT
+    .text "SPRIT";  .byte 'E' | $80     // $CC SPRITE
+    .text "MOD";    .byte 'E' | $80     // $CD MODE
+    .text "VSYN";   .byte 'C' | $80     // $CE VSYNC
+    .text "OL";     .byte 'D' | $80     // $CF OLD
+    .text "SOUN";   .byte 'D' | $80     // $D0 SOUND
+    .text "MUT";    .byte 'E' | $80     // $D1 MUTE
+    .text "LIF";    .byte 'E' | $80     // $D2 LIFE
+    .text "SNAK";   .byte 'E' | $80     // $D3 SNAKE
+    .text "INVADER";.byte 'S' | $80     // $D4 INVADERS
+    .text "TETRI";  .byte 'S' | $80     // $D5 TETRIS
+    .text "CHEDI";  .byte 'T' | $80     // $D6 CHEDIT
+    .text "DIA";    .byte 'G' | $80     // $D7 DIAG
+    .text "KE";     .byte 'Y' | $80     // $D8 KEY
+    .text "HEX";    .byte '$' | $80     // $D9 HEX$
+    .text "BIN";    .byte '$' | $80     // $DA BIN$
+    .byte $00                           // End of table
 
 // --- CLS: Clear VIC + Serial Console ---
 BEX_CMD_CLS:
@@ -2691,32 +2797,9 @@ BCM_SIL:
     bpl BCM_SIL
     jmp B_CHRGOT
 
-// --- KEY expression function: non-blocking ACIA key code (0 if none) ---
+// --- KEY tokenized expression function ($D8): non-blocking ACIA key (0 if none) ---
 BEX_EVAL_KEY:
-    ldy #$01
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'E'
-    bne BEK_NO
-    iny
-    lda (B_TXTPTR),y
-    jsr BEX_UPCASE
-    cmp #'Y'
-    bne BEK_NO
-    iny
-    lda (B_TXTPTR),y
-    cmp #'$'
-    beq BEK_NO
-    jsr BEX_ISALNUM
-    bcs BEK_NO
-    // Advance TXTPTR by 3 ("KEY")
-    clc
-    lda B_TXTPTR
-    adc #$03
-    sta B_TXTPTR
-    bcc BEK_RD
-    inc B_TXTPTR+1
-BEK_RD:
+    jsr B_CHRGET                // Advance past TOK_KEY ($D8)
     jsr K_CHKKEY
     bcs BEK_GOT
     lda #$00
@@ -2725,10 +2808,6 @@ BEK_GOT:
     stz BEX_VAL_H
     jsr BEX_U16_TO_FAC
     jmp B_CHRGOT
-BEK_NO:
-    lda #'K'
-    jsr B_ISLETC
-    jmp B_FRM_CONT
 
 // --- Easter-Egg ROM App Launchers (from BASIC) ---
 BEX_CMD_LIFE:

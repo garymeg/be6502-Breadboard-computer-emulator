@@ -354,6 +354,8 @@
 .const K_HAS_BIT  = $02CF
 .const K_NAME     = $02D0       // 16 B filename to save
 .const K_HDR_NAME = $02E0       // 16 B filename read from tape
+.const K_BLK_NUM  = $02F0       // Active tape block counter (1 block = 1 page)
+.const K_BLK_OFF  = $02F1       // Byte offset within current block (0..255)
 .const K_ZP_SAVE  = $02F8       // 8 B ZP $F8-$FF backup
 
 // BASIC Buffers & Runtime Stacks ($0300-$07FF)
@@ -14892,6 +14894,7 @@ MOS_TAPE_SAVE:
 
         // Data stream [K_START .. K_START + K_LEN - 1]
         jsr TAPE_CRC_INIT
+        jsr TAPE_BLK_INIT
         lda K_START_L
         sta K_PTR_L
         lda K_START_H
@@ -14906,6 +14909,7 @@ MOS_TAPE_SAVE:
         ldy #$00
         lda (K_PTR_L),y
         jsr TAPE_WR_BYTE
+        jsr TAPE_BLK_STEP
         inc K_PTR_L
         bne !ts_d1+
         inc K_PTR_H
@@ -14934,10 +14938,75 @@ MOS_TAPE_SAVE:
         beq !ts_fn-
         jsr TAPE_EMIT_EDGE
         jsr TAPE_STOP           // Commits .tap to disk & rewinds!
+        jsr TAPE_BLK_FINISH
         clc
         jsr MOS_REST_KZP
         cli
         rts
+
+// Tape Page Block Counter ("BLOCK :- $xx\r", 1 block = 1 page = 256 bytes)
+TAPE_BLK_INIT:
+        lda #$00
+        sta K_BLK_NUM
+        sta K_BLK_OFF
+        rts
+
+TAPE_BLK_STEP:
+        ldx K_BLK_OFF
+        cpx #13
+        bcs !tbs_a+
+        cpx #10
+        bcc !tbs_p+
+        beq !tbs_h+
+        cpx #11
+        beq !tbs_l+
+        lda #$0d                // Index 12: CR only while transferring
+        jmp !tbs_o+
+!tbs_p: lda STR_TAPE_BLK,x
+        jmp !tbs_o+
+!tbs_h: lda K_BLK_NUM
+        lsr
+        lsr
+        lsr
+        lsr
+        tax
+        lda STR_TAPE_HEX,x
+        jmp !tbs_o+
+!tbs_l: lda K_BLK_NUM
+        and #$0f
+        tax
+        lda STR_TAPE_HEX,x
+!tbs_o: sta ACIA_DATA
+!tbs_a: inc K_BLK_OFF
+        bne !tbs_d+
+        inc K_BLK_NUM
+!tbs_d: rts
+
+TAPE_BLK_FINISH:
+        lda K_BLK_OFF
+        beq !tbf_c+
+        cmp #13
+        bcs !tbf_l+
+!tbf_f: jsr TAPE_BLK_STEP
+        lda K_BLK_OFF
+        cmp #13
+        bcc !tbf_f-
+!tbf_l: lda #$0a                // LF only when finished loading/saving
+        jmp MOS_SER_OUT
+!tbf_c: lda K_BLK_NUM
+        bne !tbf_l-
+        rts
+
+STR_TAPE_BLK:
+        .text "BLOCK :- $"
+STR_TAPE_HEX:
+        .text "0123456789ABCDEF"
+STR_TAPE_FND:
+        .text "Found: "
+        .byte 0
+STR_TAPE_LDG:
+        .text "Loading..."
+        .byte $0d, $0a, 0
 
 // Pulse Reader helpers
 TAPE_RD_PULSE:
@@ -14960,6 +15029,11 @@ TAPE_RD_PULSE:
         rts
 
 TAPE_WAIT_SYNC:
+        lda #$02
+        jmp !tws_s+
+TAPE_WAIT_SYNC1:
+        lda #$01
+!tws_s: sta K_T1
         lda #$00
         sta K_T0
 !tws_l: jsr TAPE_RD_PULSE
@@ -14970,7 +15044,7 @@ TAPE_WAIT_SYNC:
         jmp !tws_l-
 !tws_nl:
         ldy K_T0
-        cpy #$02
+        cpy K_T1
         bcs !tws_ok+
         lda #$00
         sta K_T0
@@ -15027,6 +15101,7 @@ TAPE_READ_CORE:
         lda #$00
         sta K_ERR
         sta K_HAS_BIT
+        jsr TAPE_BLK_INIT
 
         jsr TAPE_INIT_PINS
         lda VIA_ORA_NH
@@ -15137,8 +15212,43 @@ TAPE_READ_CORE:
         rts
 
 !tl_mid:
-        jsr TAPE_WAIT_SYNC
+        // Print "Found: <name>\r\n" quickly (< 400 cyc, before Mid-Sync LONG #1 @ 640!)
+        ldx #$00
+!tl_pf: lda STR_TAPE_FND,x
+        beq !tl_pn0+
+        sta ACIA_DATA
+        inx
+        jmp !tl_pf-
+!tl_pn0:
+        ldx #$00
+!tl_pn: lda K_HDR_NAME,x
+        beq !tl_pcr+
+        sta ACIA_DATA
+        inx
+        jmp !tl_pn-
+!tl_pcr:
+        lda #$0d
+        sta ACIA_DATA
+        lda #$0a
+        sta ACIA_DATA
+
+        // Catch Mid-Sync LONG #1 pulse
+        jsr TAPE_RD_PULSE
+        bcs !tl_ms_err+
+        cmp #$02
+        bcc !tl_ms_err+
+
+        // Print "Loading...\r\n" (< 180 cyc, before Mid-Sync LONG #2 @ 640!)
+        ldx #$00
+!tl_pl: lda STR_TAPE_LDG,x
+        beq !tl_pld+
+        sta ACIA_DATA
+        inx
+        jmp !tl_pl-
+!tl_pld:
+        jsr TAPE_WAIT_SYNC1
         bcc !tl_m1+
+!tl_ms_err:
         jmp !tl_err_sync+
 !tl_m1:
 
@@ -15180,7 +15290,8 @@ TAPE_READ_CORE:
         txa
         cmp (K_PTR_L),y
         bne !tl_err_ver+
-!tl_dn: inc K_PTR_L
+!tl_dn: jsr TAPE_BLK_STEP
+        inc K_PTR_L
         bne !tl_d1+
         inc K_PTR_H
 !tl_d1: lda K_CNT_L
@@ -15203,6 +15314,7 @@ TAPE_READ_CORE:
         bne !tl_err_crc+
 
         jsr TAPE_STOP
+        jsr TAPE_BLK_FINISH
         clc
         jsr MOS_REST_KZP
         cli
@@ -15219,6 +15331,7 @@ TAPE_READ_CORE:
 !tl_fail:
         sta K_ERR
         jsr TAPE_STOP
+        jsr TAPE_BLK_FINISH
         sec
         jsr MOS_REST_KZP
         cli

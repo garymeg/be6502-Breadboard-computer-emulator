@@ -878,6 +878,8 @@ L2484:
 // WITH CURRENT CHAR FROM INPUT LINE
 // ----------------------------------------------------------------------------
 L248C:
+    jmp BEX_CRUNCH_HOOK
+L248C_ORIG:
     sty STRNG2
     ldy #$00
     sty EOLPNTR
@@ -1136,6 +1138,10 @@ L25E5:
     jmp RESTART
 L25E8:
     bpl L25CE
+    cmp #EXT_TOK_BASE
+    bcc L25E8_STD
+    jmp BEX_LIST_DETOK
+L25E8_STD:
     sec
     sbc #$7F
     tax

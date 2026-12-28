@@ -1551,7 +1551,7 @@ class PygameSerialConsole:
         y = self.native_h - self._status_h
         pygame.draw.rect(self._surface, self.STATUS_BG, (0, y, self.native_w, self._status_h))
         pygame.draw.line(self._surface, (52, 68, 82), (0, y), (self.native_w, y), 1)
-        status = "ACIA 6551 | F5:Soft Reset  F6:Hard Reset  F9:NMI Freeze  Ctrl+V:Paste"
+        status = "ACIA 6551 | F5:Soft  F6:Hard  F9:NMI  Ctrl+V/Drop .txt:Paste"
         if self._status_extra:
             status = status + "  |  " + self._status_extra
         txt = self._status_font.render(status, True, self.STATUS_FG)
@@ -1679,6 +1679,7 @@ class PygameHost:
         pygame.key.set_repeat(400, 35)
 
         self.quit_requested = False
+        self.via = via
         self.on_soft_reset = on_soft_reset
         self.on_hard_reset = on_hard_reset
         self.on_load_rom = on_load_rom
@@ -1709,6 +1710,11 @@ class PygameHost:
         self._pending_serial_pos = None
         self._pending_serial_pos_t = 0.0
         self._last_saved_serial_pos = None
+
+        # Virtual Atari/C64 Joystick on VIA Port A (PA0-PA4 active-low)
+        self._joysticks = {}
+        self._last_joy_mask = 0x1F
+        self._init_joysticks()
 
         # Pick clean window positions that fit the desktop (multi-monitor aware on Windows)
         desk_w, desk_h = 1920, 1080
@@ -2215,6 +2221,93 @@ class PygameHost:
         for b in data:
             self._rx_queue.append(b & 0xFF)
 
+    def _init_joysticks(self):
+        """Initialize SDL2/Pygame gamepads for VIA Port A virtual joystick."""
+        try:
+            if not pygame.joystick.get_init():
+                pygame.joystick.init()
+            for idx in range(pygame.joystick.get_count()):
+                joy = pygame.joystick.Joystick(idx)
+                joy.init()
+                self._joysticks[joy.get_instance_id()] = joy
+                print(f"[JOY] Connected gamepad: {joy.get_name()}")
+        except Exception:
+            pass
+
+    def _compute_joystick_mask(self, pressed_keys=None, mods=None):
+        """
+        Compute active-low 5-bit VIA Port A joystick mask (1=released, 0=pressed):
+          bit 0 (0x01): UP    (N) — Gamepad Up, Up Arrow, W, P
+          bit 1 (0x02): DOWN  (S) — Gamepad Down, Down Arrow, S, L
+          bit 2 (0x04): LEFT  (W) — Gamepad Left, Left Arrow, A, Z
+          bit 3 (0x08): RIGHT (E) — Gamepad Right, Right Arrow, D, X
+          bit 4 (0x10): FIRE      — Gamepad Button 0-3, Space
+        """
+        mask = 0x1F
+
+        # 1. Real USB Gamepads / Joysticks
+        deadzone = 0.35
+        for joy in list(self._joysticks.values()):
+            try:
+                if joy.get_numhats() > 0:
+                    hx, hy = joy.get_hat(0)
+                    if hy > 0:
+                        mask &= ~0x01
+                    elif hy < 0:
+                        mask &= ~0x02
+                    if hx < 0:
+                        mask &= ~0x04
+                    elif hx > 0:
+                        mask &= ~0x08
+                if joy.get_numaxes() >= 2:
+                    ax = joy.get_axis(0)
+                    ay = joy.get_axis(1)
+                    if ay < -deadzone:
+                        mask &= ~0x01
+                    elif ay > deadzone:
+                        mask &= ~0x02
+                    if ax < -deadzone:
+                        mask &= ~0x04
+                    elif ax > deadzone:
+                        mask &= ~0x08
+                nbtn = min(joy.get_numbuttons(), 8)
+                for b in range(nbtn):
+                    if joy.get_button(b):
+                        mask &= ~0x10
+                        break
+            except Exception:
+                pass
+
+        # 2. Keyboard held state (Arrows+Space, WASD+Space, ZX/PL+Space)
+        try:
+            if mods is None:
+                mods = pygame.key.get_mods()
+            # Ignore keyboard when Ctrl or Alt held (e.g. Ctrl+V paste)
+            if not (mods & (pygame.KMOD_CTRL | pygame.KMOD_ALT)):
+                keys = pressed_keys if pressed_keys is not None else pygame.key.get_pressed()
+                if keys[pygame.K_UP] or keys[pygame.K_w] or keys[pygame.K_p]:
+                    mask &= ~0x01
+                if keys[pygame.K_DOWN] or keys[pygame.K_s] or keys[pygame.K_l]:
+                    mask &= ~0x02
+                if keys[pygame.K_LEFT] or keys[pygame.K_a] or keys[pygame.K_z]:
+                    mask &= ~0x04
+                if keys[pygame.K_RIGHT] or keys[pygame.K_d] or keys[pygame.K_x]:
+                    mask &= ~0x08
+                if keys[pygame.K_SPACE]:
+                    mask &= ~0x10
+        except Exception:
+            pass
+
+        return mask
+
+    def _update_joystick(self):
+        if self.via is None:
+            return
+        mask = self._compute_joystick_mask()
+        if mask != self._last_joy_mask:
+            self._last_joy_mask = mask
+            self.via.set_joystick(mask)
+
     def _pump_paste(self):
         """Release pasted text one line at a time with a brief pause after CR."""
         if not self._paste_queue:
@@ -2229,18 +2322,54 @@ class PygameHost:
                 self._paste_next_t = now + self._paste_line_delay_s
                 break
 
-    def _paste_clipboard(self):
-        text = _get_clipboard_text()
+    def _paste_text(self, text):
+        """Queue plain text to be typed line-by-line into ACIA RX."""
         if not text:
-            return
-        # Normalize CRLF / LF to CR (0x0D) expected by 6502 Monitor, MS BASIC & Logo
+            return 0
+        # Strip UTF-8 BOM if present and normalize CRLF / LF to CR (0x0D)
+        if text.startswith("\ufeff"):
+            text = text[1:]
         text = text.replace("\r\n", "\r").replace("\n", "\r")
+        added = 0
         for ch in text:
             code = ord(ch)
             if code == 0x0D or code == 0x09 or 0x20 <= code <= 0x7E:
                 self._paste_queue.append(code)
-        self._paste_next_t = 0.0
-        self._pump_paste()
+                added += 1
+        if added:
+            self._paste_next_t = 0.0
+            self._pump_paste()
+        return added
+
+    def _paste_clipboard(self):
+        self._paste_text(_get_clipboard_text())
+
+    def _paste_txt_file(self, path):
+        """Read a dropped .txt file and type its contents into ACIA RX."""
+        if not path or not isinstance(path, str):
+            return False
+        if os.path.splitext(path)[1].lower() != ".txt":
+            print("[DROP] Ignored non-.txt file:", os.path.basename(path))
+            return False
+        if not os.path.isfile(path):
+            return False
+        try:
+            max_bytes = 256 * 1024
+            with open(path, "rb") as f:
+                raw = f.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                print(
+                    "[DROP] File too large to type (max 256 KB):",
+                    os.path.basename(path),
+                )
+                return False
+            text = raw.decode("utf-8", errors="replace")
+        except Exception as e:
+            print("[DROP] Could not read file:", e)
+            return False
+        added = self._paste_text(text)
+        print(f"[DROP] Typing {os.path.basename(path)} ({added} chars)...")
+        return added > 0
 
     def _handle_keydown(self, event):
         key = event.key
@@ -2491,6 +2620,21 @@ class PygameHost:
                     self._focus_win_id = win.id
             elif etype == pygame.KEYDOWN:
                 self._handle_keydown(event)
+            elif etype == pygame.DROPFILE:
+                win = getattr(event, "window", None)
+                wid = win.id if win is not None else None
+                if wid is None or wid in (ser_win_id, vic_win_id):
+                    self._paste_txt_file(getattr(event, "file", None))
+            elif etype == pygame.JOYDEVICEADDED:
+                try:
+                    joy = pygame.joystick.Joystick(event.device_index)
+                    joy.init()
+                    self._joysticks[joy.get_instance_id()] = joy
+                    print(f"[JOY] Connected gamepad: {joy.get_name()}")
+                except Exception:
+                    pass
+            elif etype == pygame.JOYDEVICEREMOVED:
+                self._joysticks.pop(getattr(event, "instance_id", None), None)
             elif etype == pygame.MOUSEMOTION:
                 if self._resize is not None:
                     self._update_vic_resize(event.pos)
@@ -2593,6 +2737,9 @@ class PygameHost:
 
         # Feed paced clipboard paste lines into ACIA RX
         self._pump_paste()
+
+        # Sync live virtual joystick state (USB gamepad / held keys) to VIA Port A
+        self._update_joystick()
 
         # Persist moved Serial Console + companion window positions shortly after drag settles
         if self._pending_serial_pos is not None and (now - self._pending_serial_pos_t) >= 0.25:
