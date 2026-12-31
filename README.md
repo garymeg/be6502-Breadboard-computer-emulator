@@ -130,9 +130,9 @@ Use **`ROM → Load Custom ROM...`** on the Serial Console menu bar (or `--rom <
 * **`roms/bbc_logo.bin`** ([`roms/bbc_logo.asm`](./roms/bbc_logo.asm)) — Standalone 32 KB **BBC Logo** interpreter with true **`320 × 200` 16-color Hi-Res turtle graphics**, 8-direction hardware turtle sprite, nested `REPEAT`, `IF`, recursive `TO ... END` procedures, expressions, SID sound, and live LCD telemetry. See [`docs/BBC_LOGO_GUIDE.md`](./docs/BBC_LOGO_GUIDE.md).
 
 ---
-## Included Games (`Software/mon`) 
+## Included Games (`Software`,`Software/mon`) 
 
-Some games are included in both `.asm` (Kick assembly) format and in the `software/mon` subdirectory the `.mon` file can be either copy and pasted or drag and droped into either window when the ActionReplay monitor is active. 
+Some games are included in both `.asm` (Kick assembly) format in `software` and in the `software/mon` subdirectory the `.mon` file is a text of the assembled binary file that can be either copy and pasted or drag and droped into either window when the ActionReplay type monitor is active. 
 the `.mon` files auto save a tape version into the `Tapes` folder and can then be loaded and run from basic (tapes are auto loaded into virtual tape drive when load command is run and auto generated when save command is run this is built into the emulator not the ROM
 
 Games Prefixed with `Term.` are terminal based games and "Should" run on a VT100 terminal (untested as i dont have one) 
