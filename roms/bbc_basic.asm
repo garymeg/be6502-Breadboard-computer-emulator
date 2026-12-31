@@ -15001,6 +15001,15 @@ STR_TAPE_BLK:
         .text "BLOCK :- $"
 STR_TAPE_HEX:
         .text "0123456789ABCDEF"
+<<<<<<< HEAD
+=======
+STR_TAPE_FND:
+        .text "Found: "
+        .byte 0
+STR_TAPE_LDG:
+        .text "Loading..."
+        .byte $0d, $0a, 0
+>>>>>>> UpdateBasic
 
 // Pulse Reader helpers
 TAPE_RD_PULSE:
@@ -15023,6 +15032,11 @@ TAPE_RD_PULSE:
         rts
 
 TAPE_WAIT_SYNC:
+        lda #$02
+        jmp !tws_s+
+TAPE_WAIT_SYNC1:
+        lda #$01
+!tws_s: sta K_T1
         lda #$00
         sta K_T0
 !tws_l: jsr TAPE_RD_PULSE
@@ -15033,7 +15047,7 @@ TAPE_WAIT_SYNC:
         jmp !tws_l-
 !tws_nl:
         ldy K_T0
-        cpy #$02
+        cpy K_T1
         bcs !tws_ok+
         lda #$00
         sta K_T0
@@ -15201,8 +15215,43 @@ TAPE_READ_CORE:
         rts
 
 !tl_mid:
-        jsr TAPE_WAIT_SYNC
+        // Print "Found: <name>\r\n" quickly (< 400 cyc, before Mid-Sync LONG #1 @ 640!)
+        ldx #$00
+!tl_pf: lda STR_TAPE_FND,x
+        beq !tl_pn0+
+        sta ACIA_DATA
+        inx
+        jmp !tl_pf-
+!tl_pn0:
+        ldx #$00
+!tl_pn: lda K_HDR_NAME,x
+        beq !tl_pcr+
+        sta ACIA_DATA
+        inx
+        jmp !tl_pn-
+!tl_pcr:
+        lda #$0d
+        sta ACIA_DATA
+        lda #$0a
+        sta ACIA_DATA
+
+        // Catch Mid-Sync LONG #1 pulse
+        jsr TAPE_RD_PULSE
+        bcs !tl_ms_err+
+        cmp #$02
+        bcc !tl_ms_err+
+
+        // Print "Loading...\r\n" (< 180 cyc, before Mid-Sync LONG #2 @ 640!)
+        ldx #$00
+!tl_pl: lda STR_TAPE_LDG,x
+        beq !tl_pld+
+        sta ACIA_DATA
+        inx
+        jmp !tl_pl-
+!tl_pld:
+        jsr TAPE_WAIT_SYNC1
         bcc !tl_m1+
+!tl_ms_err:
         jmp !tl_err_sync+
 !tl_m1:
 

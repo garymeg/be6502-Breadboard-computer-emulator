@@ -6,6 +6,9 @@ Implements:
   - Port A & Port B with DDRA/DDRB direction control
   - Optional HD44780 16x2 LCD attachment on PORTB + PORTA (E/RW/RS)
   - Optional Virtual Datasette tape drive on PA0-PA3 + CA1
+  - Optional Virtual Atari/C64 Joystick on PA0-PA4 (active-low: b0=N/Up,
+    b1=S/Down, b2=W/Left, b3=E/Right, b4=Fire; automatically yields PA0-PA3
+    to Tape whenever DDRA sets PA0-PA2 as tape outputs)
   - Timer 1 (one-shot, free-running, PB7 output toggle)
   - Timer 2 (one-shot timed & PB6 pulse-counting)
   - Shift Register (SR) with 8-bit shift timing
@@ -61,6 +64,11 @@ class VIA:
         self.latch_a = 0xFF
         self.latch_b = 0xFF
 
+        # Virtual Atari/C64 Joystick on PA0-PA4 (active-low: 1=released, 0=pressed)
+        #   b0=Up(N), b1=Down(S), b2=Left(W), b3=Right(E), b4=Fire
+        self.joystick_enabled = True
+        self.joystick_a = 0x1F
+
         # Timer 1 state
         self.t1_counter = 0xFFFF
         self.t1_latch_lo = 0xFF
@@ -109,7 +117,16 @@ class VIA:
         return self.latch_b if (self.acr & 0x02) else self.input_b
 
     def _read_ext_a(self):
-        return self.latch_a if (self.acr & 0x01) else self.input_a
+        ext = self.latch_a if (self.acr & 0x01) else self.input_a
+        # When not in Tape output mode (DDRA PA0-PA2 == 0x07), PA0-PA4 read the
+        # active-low virtual joystick without clobbering PA3 tape SENSE or PA5-PA7 LCD.
+        if self.joystick_enabled and (self.ddra & 0x07) != 0x07:
+            ext = (ext & 0xE0) | (self.joystick_a & 0x1F)
+        return ext
+
+    def set_joystick(self, mask):
+        """Set active-low 5-bit joystick state on PA0-PA4 (1=released, 0=pressed)."""
+        self.joystick_a = mask & 0x1F
 
     def irq_pending(self):
         return (self.ifr & self.ier & 0x7F) != 0

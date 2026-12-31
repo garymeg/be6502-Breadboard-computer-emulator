@@ -1401,23 +1401,22 @@ CS_ERR:
 
 CMD_LOAD:
     jsr MON_PARSE_LV_ARGS
-    ldx #<KSTR_LOADING
-    ldy #>KSTR_LOADING
+    ldx #<KSTR_SEARCHING
+    ldy #>KSTR_SEARCHING
     jsr KRN_PUTSTR
     jsr KRN_TAPE_LOAD
     bcs CL_ERR
-    jmp K_PRINT_FOUND
+    rts
 CL_ERR:
     jmp K_PRINT_TAPE_ERR
 
 CMD_VERIFY:
     jsr MON_PARSE_LV_ARGS
-    ldx #<KSTR_LOADING
-    ldy #>KSTR_LOADING
+    ldx #<KSTR_SEARCHING
+    ldy #>KSTR_SEARCHING
     jsr KRN_PUTSTR
     jsr KRN_TAPE_VER
     bcs CV_ERR
-    jsr K_PRINT_FOUND
     ldx #<STR_VER_OK
     ldy #>STR_VER_OK
     jmp KRN_PUTSTR

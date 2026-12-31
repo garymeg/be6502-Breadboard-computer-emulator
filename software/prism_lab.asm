@@ -1,11 +1,13 @@
 // ============================================================================
-// PRISM LAB — Laser & Mirror Optical Puzzle Game (65C02 RAM Edition)
+// PRISM LAB — Laser & Mirror Optical Puzzle Game (65C02 BASIC-Stub RAM Edition)
 // ============================================================================
 // Target:     be6502 (W65C02S + VIC 40x25 $4000-$4FFF + 6581 SID + ACIA + LCD)
 // Assembler:  KickAssembler v5.25 (.cpu _65c02)
-// Origin:     $0300 (User RAM — returns cleanly to Action Replay Monitor on Q)
+// Origin:     $0301 (BASIC stub "10 CALL 781" -> machine code at $030D)
 //
 // Features:
+//   - Self-starting Microsoft BASIC loader stub ("10 CALL 781") — LOAD + RUN!
+//   - Also runnable directly from Action Replay Monitor via: G 030D
 //   - 50 exact-solver-verified optical puzzles across 5 progressive Chapters:
 //       Ch 1 (01-10): OPTICS BAY   — Mirrors, bulkheads & reflection chains
 //       Ch 2 (11-20): HAZARD CORE  — Overload Mines & locked Fixed Mirrors
@@ -16,22 +18,16 @@
 //   - Real-time loop-safe multi-beam raytracer with crossing (+), splitter,
 //     portal warp, pass-through crystal targets & overload detection
 //   - Hardware Sprite 0 animated 16x16 targeting reticle
-//   - 6581 SID sound effects (optic click, rising target chimes, overload buzz,
-//     level-clear fanfare) + live HD44780 16x2 LCD & VIA LED indicators
+//   - 6581 SID SFX + live HD44780 16x2 LCD & VIA LED indicators
 //   - Cleanly saves & restores Zero Page ($20-$4F), VIC palette/charset, and
-//     SID registers on Q exit back to the Action Replay Monitor
+//     SID registers on Q exit back to BASIC / Action Replay Monitor
 //
 // Controls:
 //   Title:  LEFT/RIGHT (A/D) = Pick Start Level, SPACE/ENTER = Play, Q = Quit
 //   Game:   ARROWS / WASD = Move Reticle, TAB = Jump to Next Mirror/Splitter
 //           SPACE / ENTER = Rotate Mirror/Splitter (/ <-> \)
 //           R = Reset Level, [ / ] = Prev/Next Level, M = Toggle SID SFX
-//           ESC = Title Screen, Q = Quit to Monitor
-//
-// Build:
-//   java -jar KickAss.jar prism_lab.asm -odir .
-// Run in Monitor:
-//   Paste prism_lab_monitor.txt into terminal, or run: G 0300
+//           ESC = Title Screen, Q = Quit to BASIC / Monitor
 // ============================================================================
 
 .cpu _65c02
@@ -40,7 +36,7 @@
 #import "../asm/be6502_kernal.asm"
 
 .file [name="prism_lab.bin", type="bin", segments="CODE"]
-.segmentdef CODE [start=$0300]
+.segmentdef CODE [start=$0301]
 .segment CODE
 
 // ----------------------------------------------------------------------------
@@ -105,12 +101,12 @@
 .const G_MINE0     = $BD        // Overload Mine (4 quadrants)
 .const G_PORT0     = $C1        // Quantum Warp Portal (4 quadrants)
 .const G_RETICLE   = $C5        // Sprite 0: 16x16 corner-bracket reticle (2x)
-.const G_BOX_H     = $C6        // Double horizontal bezel (═)
-.const G_BOX_V     = $C7        // Double vertical bezel (║)
-.const G_BOX_TL    = $C8        // Double top-left (╔)
-.const G_BOX_TR    = $C9        // Double top-right (╗)
-.const G_BOX_BL    = $CA        // Double bottom-left (╚)
-.const G_BOX_BR    = $CB        // Double bottom-right (╝)
+.const G_BOX_H     = $C6        // Double horizontal bezel
+.const G_BOX_V     = $C7        // Double vertical bezel
+.const G_BOX_TL    = $C8        // Double top-left
+.const G_BOX_TR    = $C9        // Double top-right
+.const G_BOX_BL    = $CA        // Double bottom-left
+.const G_BOX_BR    = $CB        // Double bottom-right
 
 // ----------------------------------------------------------------------------
 // Zero-Page Variables ($20-$4F — 48 bytes saved & restored on exit)
@@ -163,10 +159,22 @@
 .label ZP_NEED_BEAM= $48        // 1 if beam pulse color refresh needed
 
 // ============================================================================
-// Entry Point ($0300)
+// BASIC Loader Stub ($0301-$030C):  10 CALL 781
 // ============================================================================
-* = USER_RAM "Prism Lab"
+* = $0301 "Prism Lab (BASIC Stub + Machine Code)"
 
+basic_stub:
+    .word next_line             // $0301-$0302: Pointer to next BASIC line ($030B)
+    .word 10                    // $0303-$0304: BASIC line number 10
+    .byte $C5                   // $0305:       Tokenized CALL statement
+    .text " 781"                // $0306-$0309: ASCII decimal address ($030D)
+    .byte $00                   // $030A:       End of BASIC line
+next_line:
+    .word $0000                 // $030B-$030C: End of BASIC program
+
+// ============================================================================
+// Machine-Code Entry Point ($030D = 781)
+// ============================================================================
 main:
     // Save Zero Page $20-$4F cleanly
     ldx #$2F
@@ -261,7 +269,7 @@ main_loop:
     bra main_loop
 
 // ============================================================================
-// Clean Exit Back to Action Replay Monitor
+// Clean Exit Back to Microsoft BASIC / Action Replay Monitor
 // ============================================================================
 do_quit:
     jsr sid_silence
@@ -337,7 +345,6 @@ enter_title:
     ldx #<str_t_sub; ldy #>str_t_sub; lda #6; jsr draw_str_at
 
     // Optical Device Visual Legend (rows 8..13) using real 16x16 tiles!
-    // Row 8-9: Mirror + Splitter
     lda #4;  sta ZP_COL; lda #8; sta ZP_ROW; lda #T_MIR_F; jsr draw_tile_at_rc
     lda #8;  jsr set_row_ptrs; lda #COL_CYAN; sta ZP_ATTR
     ldx #<str_lg_mir; ldy #>str_lg_mir; lda #7; jsr draw_str_at
@@ -350,7 +357,6 @@ enter_title:
     lda #9;  jsr set_row_ptrs; lda #COL_LTGREY; sta ZP_ATTR
     ldx #<str_lg_spl2; ldy #>str_lg_spl2; lda #24; jsr draw_str_at
 
-    // Row 11-12: Target + Mine + Portal
     lda #4;  sta ZP_COL; lda #11; sta ZP_ROW; lda #T_TARGET; jsr draw_tile_at_rc
     lda #11; jsr set_row_ptrs; lda #COL_LTGREEN; sta ZP_ATTR
     ldx #<str_lg_tgt; ldy #>str_lg_tgt; lda #7; jsr draw_str_at
@@ -394,7 +400,6 @@ enter_title:
 
 draw_title_frame:
     lda #COL_LTBLUE; sta ZP_ATTR
-    // Top row (0) & bottom row (24)
     lda #0; jsr set_row_ptrs
     ldy #1; lda #G_BOX_TL; jsr plot_y
     ldy #2
@@ -411,7 +416,6 @@ draw_title_frame:
     iny; cpy #38; bcc !dtf_b-
     lda #G_BOX_BR; jsr plot_y
 
-    // Sides (rows 1..23)
     lda #1; sta ZP_ROW
 !dtf_s:
     lda ZP_ROW; jsr set_row_ptrs
@@ -436,7 +440,6 @@ draw_title_lvl_sel:
     ldy #23
     jsr print_dec2
 
-    // Show completion badge if already solved
     ldx ZP_TITLE_LV
     lda lvl_done,x
     beq !no_bdg+
@@ -450,7 +453,6 @@ draw_title_lvl_sel:
     ldx #<str_bdg_par; ldy #>str_bdg_par; lda #31; jsr draw_str_at
 !no_bdg:
 
-    // Chapter name on row 17
     lda #17; jsr set_row_ptrs
     lda #COL_BLACK; sta ZP_ATTR
     ldy #3; lda #' '
@@ -458,7 +460,7 @@ draw_title_lvl_sel:
     jsr plot_y; iny; cpy #37; bcc !cl17-
 
     lda ZP_TITLE_LV
-    jsr calc_chapter            // X = 0..4
+    jsr calc_chapter
     lda chap_col_tbl,x
     sta ZP_ATTR
     lda chap_name_lo,x
@@ -472,7 +474,6 @@ draw_title_lvl_sel:
     rts
 
 update_title:
-    // Gently pulse "PRESS [SPACE] TO PLAY!"
     lda #19; jsr set_row_ptrs
     lda ZP_TICK
     and #$10
@@ -499,13 +500,13 @@ update_title:
     beq !ut_go+
     cmp #$0A
     beq !ut_go+
-    cmp #$83                    // Left Arrow
+    cmp #$83
     beq !ut_prev+
     cmp #'A'
     beq !ut_prev+
     cmp #'['
     beq !ut_prev+
-    cmp #$84                    // Right Arrow
+    cmp #$84
     beq !ut_next+
     cmp #'D'
     beq !ut_next+
@@ -516,7 +517,6 @@ update_title:
 !ut_done:
     rts
 !ut_quit:
-    // Pop update_title return address and jump cleanly to do_quit
     pla
     pla
     jmp do_quit
@@ -604,7 +604,7 @@ load_level:
     beq !ll_vwall+
 
     // Single tile: A = yx, next byte = tile_id
-    tax                         // X = cell idx
+    tax
     iny
     lda (ZP_PTR_L),y
     sta GRID_MAP,x
@@ -613,10 +613,10 @@ load_level:
 
 !ll_hwall:
     iny
-    lda (ZP_PTR_L),y            // yx
+    lda (ZP_PTR_L),y
     tax
     iny
-    lda (ZP_PTR_L),y            // len
+    lda (ZP_PTR_L),y
     sta ZP_TMP0
     iny
     lda #T_WALL
@@ -629,10 +629,10 @@ load_level:
 
 !ll_vwall:
     iny
-    lda (ZP_PTR_L),y            // yx
+    lda (ZP_PTR_L),y
     tax
     iny
-    lda (ZP_PTR_L),y            // len
+    lda (ZP_PTR_L),y
     sta ZP_TMP0
     iny
 !ll_vw_lp:
@@ -649,7 +649,7 @@ load_level:
 !ll_done:
     // Scan GRID_MAP for targets, portals, and first rotatable tile (start cursor!)
     lda #$FF
-    sta ZP_TMP1                 // First rotatable idx
+    sta ZP_TMP1
     ldx #$00
 !sc_lp:
     lda GRID_MAP,x
@@ -691,7 +691,6 @@ load_level:
     cpx #GRID_CELLS
     bcc !sc_lp-
 
-    // Place reticle on first rotatable mirror/splitter (fallback: 7,5)
     lda ZP_TMP1
     cmp #$FF
     bne !set_cur+
@@ -704,7 +703,6 @@ load_level:
     lsr; lsr; lsr; lsr
     sta ZP_CUR_Y
 
-    // Draw entire game screen frame & initial optical trace!
     lda ZP_LEVEL
     jsr calc_chapter
     lda chap_bdr_tbl,x
@@ -750,7 +748,7 @@ trace_all_beams:
     cmp #(T_EMIT_W + 1)
     bcs !tb_enx+
     sec
-    sbc #T_EMIT_N               // A = direction (0..3)
+    sbc #T_EMIT_N
     stx ZP_RAY_IDX
     sta ZP_RAY_DIR
     phx
@@ -786,7 +784,7 @@ trace_all_beams:
     ldx ZP_RAY_IDX
     lda BEAM_VIS,x
     and ZP_TMP0
-    bne !ray_loop-              // Already traced this cell in this direction!
+    bne !ray_loop-
     lda BEAM_VIS,x
     ora ZP_TMP0
     sta BEAM_VIS,x
@@ -795,78 +793,78 @@ trace_all_beams:
     lda ZP_RAY_DIR
     and #$01
     bne !drw_h+
-    lda #$06                    // Energized + Vertical
+    lda #$06
     bra !drw_or+
 !drw_h:
-    lda #$05                    // Energized + Horizontal
+    lda #$05
 !drw_or:
     ora BEAM_DRW,x
     sta BEAM_DRW,x
 
     // Dispatch on tile type GRID_MAP[idx]
     lda GRID_MAP,x
-    beq !rt_straight+           // T_EMPTY (0)
+    beq !rt_straight+
     cmp #T_WALL
-    beq !ray_loop-              // T_WALL stops beam
+    beq !ray_loop-
     cmp #T_MIR_F
-    bcc !ray_loop-              // Emitters (2..5) stop incoming beam
-    beq !rt_mir_f+              // T_MIR_F (6)
+    bcc !ray_loop-
+    beq !rt_mir_f+
     cmp #T_MIR_B
-    beq !rt_mir_b+              // T_MIR_B (7)
+    beq !rt_mir_b+
     cmp #T_FIX_F
-    beq !rt_mir_f+              // T_FIX_F (8)
+    beq !rt_mir_f+
     cmp #T_FIX_B
-    beq !rt_mir_b+              // T_FIX_B (9)
+    beq !rt_mir_b+
     cmp #T_SPL_F
-    beq !rt_spl_f+              // T_SPL_F (10)
+    beq !rt_spl_f+
     cmp #T_SPL_B
-    beq !rt_spl_b+              // T_SPL_B (11)
+    beq !rt_spl_b+
     cmp #T_TARGET
-    beq !rt_straight+           // T_TARGET: energized & pass straight through!
+    beq !rt_straight+
     cmp #T_MINE
-    beq !rt_mine+               // T_MINE: overload!
+    beq !rt_mine+
     cmp #T_PORT_A
-    beq !rt_port_a+             // T_PORT_A: warp!
+    beq !rt_port_a+
     cmp #T_PORT_B
-    beq !rt_port_b+             // T_PORT_B: warp!
+    beq !rt_port_b+
     jmp !ray_loop-
 
 !rt_straight:
     jsr step_and_enqueue
     jmp !ray_loop-
 
-!rt_mir_f:                      // '/' reflects dir ^= 1
+!rt_mir_f:
     lda ZP_RAY_DIR
     eor #$01
     sta ZP_RAY_DIR
     jsr step_and_enqueue
     jmp !ray_loop-
 
-!rt_mir_b:                      // '\' reflects dir ^= 3
+!rt_mir_b:
     lda ZP_RAY_DIR
     eor #$03
     sta ZP_RAY_DIR
     jsr step_and_enqueue
     jmp !ray_loop-
 
-!rt_spl_f:                      // Splitter '/': straight + (dir ^ 1)
+!rt_spl_f:
     lda ZP_RAY_DIR
     pha
-    jsr step_and_enqueue        // Straight beam
+    jsr step_and_enqueue
     pla
     eor #$01
     sta ZP_RAY_DIR
-    jsr step_and_enqueue        // Reflected beam
+    jsr step_and_enqueue
     jmp !ray_loop-
 
-!rt_spl_b:                      // Splitter '\': straight + (dir ^ 3)
+!rt_spl_b:
     lda ZP_RAY_DIR
     pha
-    jsr step_and_enqueue        // Straight beam
+    jsr step_and_enqueue
     pla
     eor #$03
     sta ZP_RAY_DIR
-    jsr step_and_enqueue        // Reflected beam
+    jsr step_and_enqueue
     jmp !ray_loop-
 
 !rt_mine:
@@ -889,7 +887,7 @@ trace_all_beams:
     sta ZP_RAY_IDX
     tax
     lda BEAM_DRW,x
-    ora #$04                    // Energize destination portal visually
+    ora #$04
     sta BEAM_DRW,x
     jsr step_and_enqueue
 !rt_p_done:
@@ -916,7 +914,6 @@ trace_all_beams:
     jmp !ray_loop-
 
 !ray_finish:
-    // Count how many T_TARGET cells have BEAM_DRW != 0
     ldx #$00
 !cnt_t:
     lda GRID_MAP,x
@@ -939,7 +936,6 @@ step_and_enqueue:
     beq !st_e+
     cmp #DIR_S
     beq !st_s+
-    // DIR_W: check (idx & $0F) > 0
     lda ZP_RAY_IDX
     and #$0F
     beq !st_oob+
@@ -963,13 +959,12 @@ step_and_enqueue:
     bra !st_push+
 !st_s:
     lda ZP_RAY_IDX
-    cmp #144                    // row 9 starts at 9*16 = 144
+    cmp #144
     bcs !st_oob+
     clc
     adc #16
 !st_push:
     pha
-    // Check queue not full: ((tail + 1) & 63) != head
     lda ZP_Q_TAIL
     inc
     and #$3F
@@ -991,7 +986,6 @@ step_and_enqueue:
 // Gameplay Loop (ST_PLAY)
 // ============================================================================
 update_play:
-    // Animate reticle pulse & laser beam shimmer at 60 Hz
     jsr update_reticle_sprite
 
     lda ZP_TICK
@@ -1010,7 +1004,7 @@ update_play:
 !got_key:
     cmp #'Q'
     beq !up_quit+
-    cmp #$1B                    // ESC -> Title Screen
+    cmp #$1B
     beq !up_title+
     cmp #'R'
     beq !up_reset+
@@ -1020,7 +1014,7 @@ update_play:
     beq !up_next+
     cmp #'M'
     beq !up_mute+
-    cmp #$09                    // TAB -> Jump to next rotatable mirror/splitter
+    cmp #$09
     bne !gk_nr1+
     jmp up_tab_hdl
 !gk_nr1:
@@ -1033,13 +1027,13 @@ update_play:
 !gk_rot:
     jmp up_rot_hdl
 !gk_mv:
-    cmp #$81; beq !mv_u+        // Arrow Up
+    cmp #$81; beq !mv_u+
     cmp #'W'; beq !mv_u+
-    cmp #$82; beq !mv_d+        // Arrow Down
+    cmp #$82; beq !mv_d+
     cmp #'S'; beq !mv_d+
-    cmp #$83; beq !mv_l+        // Arrow Left
+    cmp #$83; beq !mv_l+
     cmp #'A'; beq !mv_l+
-    cmp #$84; beq !mv_r+        // Arrow Right
+    cmp #$84; beq !mv_r+
     cmp #'D'; beq !mv_r+
     rts
 
@@ -1128,8 +1122,7 @@ up_tab_hdl:
     rts
 
 up_rot_hdl:
-    // Rotate tile under cursor if rotatable (T_MIR_F/B or T_SPL_F/B)
-    jsr get_cur_idx             // X = (Y<<4)|X
+    jsr get_cur_idx
     lda GRID_MAP,x
     jsr is_tile_rotatable
     bcs !do_rot+
@@ -1138,7 +1131,7 @@ up_rot_hdl:
 
 !do_rot:
     lda GRID_MAP,x
-    eor #$01                    // Flip '/' <-> '\'
+    eor #$01
     sta GRID_MAP,x
     lda ZP_MOVES
     cmp #255
@@ -1155,14 +1148,12 @@ up_rot_hdl:
     jsr update_lcd_play
     jsr update_via_leds
 
-    // Check Win condition: TGT_LIT == TGT_TOT && OVERLOAD == 0
     lda ZP_OVERLOAD
     bne !hit_mine+
     lda ZP_TGT_LIT
     cmp ZP_TGT_TOT
     beq !level_won+
 
-    // Not yet won: play rising chime if more targets lit, else optic click
     cmp ZP_PREV_LIT
     beq !play_clk+
     bcc !play_clk+
@@ -1176,7 +1167,6 @@ up_rot_hdl:
     rts
 
 !level_won:
-    // Record completion badge (2 = at/under Par, 1 = solved)
     ldx ZP_LEVEL
     lda ZP_MOVES
     cmp ZP_PAR
@@ -1202,7 +1192,6 @@ up_rot_hdl:
 // Level Solved Celebration State (ST_SOLVED)
 // ============================================================================
 draw_solved_banner:
-    // Show glowing green banner on Row 22 bezel & prompt on Row 23
     lda #22; jsr set_row_ptrs
     lda #COL_LTGREEN; sta ZP_ATTR
     ldx #<str_solved_b; ldy #>str_solved_b; lda #9; jsr draw_str_at
@@ -1226,7 +1215,6 @@ draw_solved_banner:
     rts
 
 update_solved:
-    // Shimmer beams & flash VIA LEDs triumphantly
     lda ZP_TICK
     and #$07
     bne !us_key+
@@ -1302,7 +1290,6 @@ enter_victory:
     lda #COL_CYAN; sta ZP_ATTR
     ldx #<str_vic3; ldy #>str_vic3; lda #7; jsr draw_str_at
 
-    // Count total PAR badges earned
     stz ZP_TMP0
     ldx #(NUM_LEVELS - 1)
 !vc_cnt:
@@ -1357,7 +1344,6 @@ update_victory:
 // Screen Rendering — Frame, 16x10 Optical Grid, Beams, HUD & Reticle
 // ============================================================================
 draw_game_frame:
-    // Top bezel (row 1, cols 3..36) with Chapter name embedded!
     lda #COL_LTBLUE; sta ZP_ATTR
     lda #1; jsr set_row_ptrs
     ldy #3; lda #G_BOX_TL; jsr plot_y
@@ -1367,7 +1353,6 @@ draw_game_frame:
     iny; cpy #36; bcc !dgf_t-
     lda #G_BOX_TR; jsr plot_y
 
-    // Embed Chapter Title cleanly in Row 1 bezel (cols 10..29)
     lda ZP_LEVEL
     jsr calc_chapter
     lda chap_col_tbl,x
@@ -1381,7 +1366,6 @@ draw_game_frame:
     lda #11
     jsr draw_str_at
 
-    // Side bezels (rows 2..21, cols 3 and 36)
     lda #COL_LTBLUE; sta ZP_ATTR
     lda #2; sta ZP_ROW
 !dgf_s:
@@ -1391,10 +1375,8 @@ draw_game_frame:
     inc ZP_ROW
     lda ZP_ROW; cmp #22; bcc !dgf_s-
 
-    // Bottom bezel (row 22, cols 3..36)
     jsr draw_bottom_bezel
 
-    // Static controls bar (row 24)
     lda #24; jsr set_row_ptrs
     lda #COL_MDGREY; sta ZP_ATTR
     ldx #<str_hud_ctl; ldy #>str_hud_ctl; lda #0; jsr draw_str_at
@@ -1417,7 +1399,6 @@ draw_bottom_bezel:
 !dbb_ok:
     rts
 
-// Render all 160 tiles (16x10) to VIC screen + color RAM
 render_full_grid:
     ldx #$00
 !rfg_lp:
@@ -1430,7 +1411,6 @@ render_full_grid:
     jsr draw_bottom_bezel
     rts
 
-// Render single grid cell X (0..159) at screen char (col = (x&15)*2 + 4, row = (x>>4)*2 + 2)
 render_cell_x:
     txa
     and #$0F
@@ -1458,7 +1438,6 @@ render_cell_x:
     cmp #$02
     beq !rc_bv+
 
-    // Crossing laser beam (+)
     jsr get_beam_color
     sta ZP_ATTR
     lda #G_BEAM_X0
@@ -1497,12 +1476,11 @@ render_cell_x:
     rts
 
 !rc_object:
-    sta ZP_TMP2                 // Tile ID (1..15)
+    sta ZP_TMP2
     lda BEAM_DRW,x
-    sta ZP_TMP3                 // Energized flags
+    sta ZP_TMP3
 
     ldy ZP_TMP2
-    // Special glyph for LIT Target Core!
     cpy #T_TARGET
     bne !rc_norm_g+
     lda ZP_TMP3
@@ -1521,7 +1499,6 @@ render_cell_x:
     lda tile_glyph_tbl,y
     sta ZP_TMP0
 
-    // Choose color (brighter / flashing when energized!)
     lda ZP_TMP3
     bne !rc_lit_col+
     lda tile_col_tbl,y
@@ -1543,15 +1520,11 @@ render_cell_x:
     lda ZP_TMP0
     jmp draw_quad_at_rc
 
-// Helper: draw object tile ID in A at arbitrary (ZP_COL, ZP_ROW) for Title Legend
 draw_tile_at_rc:
     tay
     lda tile_col_tbl,y
     sta ZP_ATTR
     lda tile_glyph_tbl,y
-    // Fall through to draw_quad_at_rc
-
-// Draw 4 consecutive glyphs A, A+1, A+2, A+3 at (ZP_COL, ZP_ROW) with ZP_ATTR
 draw_quad_at_rc:
     sta ZP_TMP0
     lda ZP_ROW; jsr set_row_ptrs
@@ -1593,7 +1566,6 @@ get_beam_color:
     lda #COL_RED
     rts
 
-// Fast 60 Hz color-only shimmer pass over energized beams, lit targets & hit mines
 animate_active_beams:
     ldx #$00
 !ab_lp:
@@ -1621,7 +1593,6 @@ animate_active_beams:
     cpx #GRID_CELLS
     bcc !ab_lp-
 
-    // Flash OVERLOAD banner if mine is hit
     lda ZP_OVERLOAD
     beq !ab_dn+
     lda #22; jsr set_row_ptrs
@@ -1641,7 +1612,6 @@ animate_active_beams:
 !ab_dn:
     rts
 
-// Recolor 2x2 cell X to color attribute in A (fast color-RAM only update)
 recolor_cell_x:
     sta ZP_ATTR
     txa
@@ -1666,7 +1636,6 @@ recolor_cell_x:
     sta (ZP_COL_L),y; iny; sta (ZP_COL_L),y
     rts
 
-// Update Top HUD Row 0: " PRISM LAB  LV:01/50  TGT:0/2  MOV:00  "
 update_hud:
     lda #0; jsr set_row_ptrs
     lda #COL_BLACK; sta ZP_ATTR
@@ -1716,7 +1685,6 @@ update_hud:
     lda ZP_MOVES; ldy #35; jsr print_dec2
     rts
 
-// Update Row 23 contextual tile info + Par + SFX badge
 update_tile_info:
     lda #23; jsr set_row_ptrs
     lda #COL_BLACK; sta ZP_ATTR
@@ -1740,13 +1708,11 @@ update_tile_info:
     lda #1
     jsr draw_str_at
 
-    // Par display
     lda #COL_LTGREY; sta ZP_ATTR
     ldx #<str_par_lbl; ldy #>str_par_lbl; lda #24; jsr draw_str_at
     lda #COL_YELLOW; sta ZP_ATTR
     lda ZP_PAR; ldy #28; jsr print_dec2
 
-    // SFX indicator
     lda ZP_SFX_ON
     beq !uti_off+
     lda #COL_LTGREEN; sta ZP_ATTR
@@ -1757,10 +1723,8 @@ update_tile_info:
     ldx #<str_sfx_off; ldy #>str_sfx_off; lda #33; jsr draw_str_at
     rts
 
-// Update Hardware Sprite 0 (16x16 targeting reticle) at (ZP_CUR_X, ZP_CUR_Y)
 update_reticle_sprite:
-    // Pixel X = (ZP_CUR_X + 2) * 16 (16-bit!)
-    stz ZP_TMP1                 // X_HI
+    stz ZP_TMP1
     lda ZP_CUR_X
     clc
     adc #2
@@ -1772,7 +1736,6 @@ update_reticle_sprite:
     lda ZP_TMP1
     sta VIC_SPRITES + SPR_X_HI
 
-    // Pixel Y = (ZP_CUR_Y + 1) * 16
     lda ZP_CUR_Y
     inc
     asl; asl; asl; asl
@@ -1781,7 +1744,6 @@ update_reticle_sprite:
     lda #G_RETICLE
     sta VIC_SPRITES + SPR_GLYPH
 
-    // Highlight Cyan/White on rotatable mirrors/splitters, Yellow/Grey elsewhere
     jsr get_cur_idx
     lda GRID_MAP,x
     jsr is_tile_rotatable
@@ -1804,7 +1766,7 @@ update_reticle_sprite:
     lda #COL_MDGREY
 !ur_sc:
     sta VIC_SPRITES + SPR_COLOR
-    lda #$03                    // EN + 2x (16x16 pixels!)
+    lda #$03
     sta VIC_SPRITES + SPR_FLAGS
     rts
 
@@ -1818,7 +1780,6 @@ get_cur_idx:
     tax
     rts
 
-// Return C=1 if tile ID in A is rotatable (T_MIR_F/B or T_SPL_F/B), else C=0
 is_tile_rotatable:
     cmp #T_MIR_F
     beq !itr_y+
@@ -1834,9 +1795,8 @@ is_tile_rotatable:
     sec
     rts
 
-// Jump cursor to next rotatable mirror/splitter in reading order (wraps)
 jump_next_rotatable:
-    jsr get_cur_idx             // X = current idx
+    jsr get_cur_idx
     ldy #GRID_CELLS
 !jnr_lp:
     inx
@@ -1859,7 +1819,6 @@ jump_next_rotatable:
     sta ZP_CUR_Y
     rts
 
-// Compute chapter index X (0..4) from level A (0..49)
 calc_chapter:
     ldx #$00
 !cc_lp:
@@ -1934,7 +1893,7 @@ update_via_leds:
     rts
 
 // ============================================================================
-// 6581 SID Sound Effects (Voice 1: Chimes/Clicks, Voice 2: Overload Buzz)
+// 6581 SID Sound Effects
 // ============================================================================
 sid_init:
     jsr sid_silence
@@ -1958,7 +1917,7 @@ sfx_move:
     lda #$20; sta SID_V1_SR
     lda #$00; sta SID_V1_FREQL
     lda #$14; sta SID_V1_FREQH
-    lda #$11; sta SID_V1_CTRL   // Soft triangle tick
+    lda #$11; sta SID_V1_CTRL
     lda #2;   sta ZP_SFX_TMR
 !sfx_r:
     rts
@@ -1969,7 +1928,7 @@ sfx_bump:
     lda #$20; sta SID_V1_SR
     lda #$00; sta SID_V1_FREQL
     lda #$06; sta SID_V1_FREQH
-    lda #$21; sta SID_V1_CTRL   // Low sawtooth thud
+    lda #$21; sta SID_V1_CTRL
     lda #4;   sta ZP_SFX_TMR
     rts
 
@@ -1981,7 +1940,7 @@ sfx_rotate:
     lda #$06; sta SID_V1_PWH
     lda #$40; sta SID_V1_FREQL
     lda #$22; sta SID_V1_FREQH
-    lda #$41; sta SID_V1_CTRL   // Crisp optic pulse click
+    lda #$41; sta SID_V1_CTRL
     lda #4;   sta ZP_SFX_TMR
     rts
 
@@ -1998,7 +1957,7 @@ sfx_target:
     sta SID_V1_FREQH
     lda #$00
     sta SID_V1_FREQL
-    lda #$11; sta SID_V1_CTRL   // Bright crystalline triangle chime
+    lda #$11; sta SID_V1_CTRL
     lda #10;  sta ZP_SFX_TMR
     rts
 
@@ -2008,7 +1967,7 @@ sfx_overload:
     lda #$84; sta SID_V1_SR
     lda #$60; sta SID_V1_FREQL
     lda #$05; sta SID_V1_FREQH
-    lda #$21; sta SID_V1_CTRL   // Harsh low warning buzz
+    lda #$21; sta SID_V1_CTRL
     lda #16;  sta ZP_SFX_TMR
     rts
 
@@ -2029,7 +1988,7 @@ sfx_tick:
     dec ZP_SFX_TMR
     bne !st_dn+
     lda SID_V1_CTRL
-    and #$FE                    // Release gate
+    and #$FE
     sta SID_V1_CTRL
 !st_dn:
     rts
@@ -2094,7 +2053,6 @@ plot_y:
     pla
     rts
 
-// Draw null-terminated string at X(lo)/Y(hi) starting at column A on current row
 draw_str_at:
     sta ZP_COL
     stx ZP_PTR2_L
@@ -2113,7 +2071,6 @@ draw_str_at:
 !dsa_dn:
     rts
 
-// Print 2-digit zero-padded decimal (A = 0..99) at current row, col Y
 print_dec2:
     ldx #'0'
 !pd2_s:
@@ -2134,13 +2091,12 @@ print_dec2:
     jsr plot_y
     rts
 
-// Upload 76 custom 8x8 glyphs ($80-$CB = 608 bytes) to VIC_CHARRAM ($4C00)
 load_custom_charset:
     lda #<charset_data; sta ZP_PTR_L
     lda #>charset_data; sta ZP_PTR_H
     lda #<VIC_CHARRAM;  sta ZP_PTR2_L
     lda #>VIC_CHARRAM;  sta ZP_PTR2_H
-    ldx #3                      // 768 bytes covers all 608 bytes cleanly
+    ldx #3
     ldy #$00
 !lcc_lp:
     lda (ZP_PTR_L),y
@@ -2153,7 +2109,6 @@ load_custom_charset:
     bne !lcc_lp-
     rts
 
-// Non-blocking ACIA Keyboard Poller (ANSI Arrows -> $81..$84, a-z -> A-Z)
 poll_key:
     lda ACIA_STATUS
     and #ACIA_RDRF
@@ -2207,7 +2162,6 @@ ser_putstr:
 !sp_dn:
     rts
 
-// HD44780 16x2 LCD Helpers
 lcd_cmd:
     sta VIA_ORB
     lda #$00;  sta VIA_ORA
@@ -2298,28 +2252,24 @@ fanfare_lo:
 fanfare_hi:
     .byte $1C, $23, $2A, $38
 
-// Tile Base Glyph Table (T_EMPTY..T_PORT_B = 0..15)
 tile_glyph_tbl:
     .byte G_FLOOR, G_WALL0, G_EMIT_N0, G_EMIT_E0
     .byte G_EMIT_S0, G_EMIT_W0, G_MIRF0, G_MIRB0
     .byte G_FIXF0, G_FIXB0, G_SPLF0, G_SPLB0
     .byte G_TGT0, G_MINE0, G_PORT0, G_PORT0
 
-// Tile Idle Color Table
 tile_col_tbl:
     .byte COL_DKGREY, COL_LTBLUE, COL_LTRED, COL_LTRED
     .byte COL_LTRED, COL_LTRED, COL_CYAN, COL_CYAN
     .byte COL_LTGREY, COL_LTGREY, COL_YELLOW, COL_YELLOW
     .byte COL_PURPLE, COL_ORANGE, COL_LTBLUE, COL_PURPLE
 
-// Tile Energized Color Table (when hit by laser!)
 tile_lit_col_tbl:
     .byte COL_RED, COL_LTBLUE, COL_WHITE, COL_WHITE
     .byte COL_WHITE, COL_WHITE, COL_WHITE, COL_WHITE
     .byte COL_WHITE, COL_WHITE, COL_WHITE, COL_WHITE
     .byte COL_LTGREEN, COL_RED, COL_CYAN, COL_LTRED
 
-// Vivid Optical Lab 16-Color RGB888 Palette
 prism_palette:
     .byte $08, $0A, $12         //  0: Deep Lab Black
     .byte $FF, $FF, $FF         //  1: Pure White
@@ -2338,7 +2288,6 @@ prism_palette:
     .byte $50, $90, $F0         // 14: Lab Bezel / Portal Blue
     .byte $C8, $D4, $E4         // 15: Fixed Mirror Silver Grey
 
-// Chapters (5 x 10 levels = 50 levels)
 chap_col_tbl:
     .byte COL_CYAN, COL_ORANGE, COL_YELLOW, COL_PURPLE, COL_LTGREEN
 chap_bdr_tbl:
@@ -2368,7 +2317,6 @@ ch_l2: .text "PRISM ARRAY"; .byte 0
 ch_l3: .text "WARP NEXUS "; .byte 0
 ch_l4: .text "MASTER LAB "; .byte 0
 
-// Contextual Tile Names (Row 23)
 tname_lo:
     .byte <tn_0, <tn_1, <tn_2, <tn_2, <tn_2, <tn_2, <tn_6, <tn_7
     .byte <tn_8, <tn_9, <tn_a, <tn_b, <tn_c, <tn_d, <tn_e, <tn_f
@@ -2390,10 +2338,9 @@ tn_d: .text "OVERLOAD MINE AVOID"; .byte 0
 tn_e: .text "WARP PORTAL A"; .byte 0
 tn_f: .text "WARP PORTAL B"; .byte 0
 
-// UI & Serial Strings
 str_ser_boot:
     .byte $0D, $0A
-    .text "PRISM LAB (BE6502 RAM $0300) - Play on VIC Window! (Q to return)"
+    .text "PRISM LAB (BE6502 RAM $0301) - Play on VIC Window! (Q to return)"
     .byte $0D, $0A, 0
 str_ser_bye:
     .byte $0D, $0A
@@ -2435,7 +2382,7 @@ str_t_start: .text "PRESS [SPACE] TO PLAY!"
              .byte 0
 str_t_ctl1:  .text "ARW/WASD:MOVE  TAB:NEXT  SPC:ROT"
              .byte 0
-str_t_ctl2:  .text "R:RST  [/]:LVL  M:SFX  Q:MONITOR"
+str_t_ctl2:  .text "R:RST  [/]:LVL  M:SFX  Q:QUIT"
              .byte 0
 
 str_hud_nm:  .text "PRISM LAB"
@@ -2495,125 +2442,82 @@ str_lcd_v1:  .text " OPTICS MASTER! "
 // Custom 8x8 Optical Charset ($80-$CB = 76 glyphs = 608 bytes)
 // ============================================================================
 charset_data:
-    // $80 G_FLOOR: subtle 1px top-left alignment dot
-    .byte $80, $00, $00, $00, $00, $00, $00, $00
-
-    // $81 G_BEAM_HT: Horizontal laser top half (rows 6-7 lit, row 5 soft glow)
-    .byte $00, $00, $00, $00, $00, $55, $FF, $FF
-    // $82 G_BEAM_HB: Horizontal laser bottom half (rows 0-1 lit, row 2 soft glow)
-    .byte $FF, $FF, $AA, $00, $00, $00, $00, $00
-
-    // $83 G_BEAM_VL: Vertical laser left half (cols 6-7 lit, col 5 soft glow)
-    .byte $07, $03, $07, $03, $07, $03, $07, $03
-    // $84 G_BEAM_VR: Vertical laser right half (cols 0-1 lit, col 2 soft glow)
-    .byte $C0, $E0, $C0, $E0, $C0, $E0, $C0, $E0
-
-    // $85-$88 G_BEAM_X0..3: Crossing (+) laser intersection with bright flare
-    .byte $03, $03, $03, $03, $07, $0F, $FF, $FF   // TL
-    .byte $C0, $C0, $C0, $C0, $E0, $F0, $FF, $FF   // TR
-    .byte $FF, $FF, $0F, $07, $03, $03, $03, $03   // BL
-    .byte $FF, $FF, $F0, $E0, $C0, $C0, $C0, $C0   // BR
-
-    // $89-$8C G_WALL0..3: Beveled Steel Bulkhead Wall with Corner Rivets
-    .byte $FF, $80, $9F, $90, $80, $80, $80, $80   // TL
-    .byte $FF, $01, $F9, $09, $01, $01, $01, $01   // TR
-    .byte $80, $80, $80, $80, $90, $9F, $80, $FF   // BL
-    .byte $01, $01, $01, $01, $09, $F9, $01, $FF   // BR
-
-    // $8D-$90 G_EMIT_N0..3: Laser Emitter Pointing UP (North)
-    .byte $03, $07, $0F, $1F, $3F, $7F, $7F, $7F   // TL
-    .byte $C0, $E0, $F0, $F8, $FC, $FE, $FE, $FE   // TR
-    .byte $7F, $73, $73, $73, $7F, $7F, $3F, $00   // BL
-    .byte $FE, $CE, $CE, $CE, $FE, $FE, $FC, $00   // BR
-
-    // $91-$94 G_EMIT_E0..3: Laser Emitter Pointing RIGHT (East)
-    .byte $00, $7F, $FF, $F0, $F7, $F7, $FF, $FF   // TL
-    .byte $00, $FC, $FE, $FF, $FF, $FF, $FF, $FF   // TR
-    .byte $FF, $FF, $F7, $F7, $F0, $FF, $7F, $00   // BL
-    .byte $FF, $FF, $FF, $FF, $FF, $FE, $FC, $00   // BR
-
-    // $95-$98 G_EMIT_S0..3: Laser Emitter Pointing DOWN (South)
-    .byte $00, $3F, $7F, $7F, $73, $73, $73, $7F   // TL
-    .byte $00, $FC, $FE, $FE, $CE, $CE, $CE, $FE   // TR
-    .byte $7F, $7F, $7F, $3F, $1F, $0F, $07, $03   // BL
-    .byte $FE, $FE, $FE, $FC, $F8, $F0, $E0, $C0   // BR
-
-    // $99-$9C G_EMIT_W0..3: Laser Emitter Pointing LEFT (West)
-    .byte $00, $3F, $7F, $FF, $FF, $FF, $FF, $FF   // TL
-    .byte $00, $FE, $FF, $0F, $EF, $EF, $FF, $FF   // TR
-    .byte $FF, $FF, $FF, $FF, $FF, $7F, $3F, $00   // BL
-    .byte $FF, $FF, $EF, $EF, $0F, $FF, $FE, $00   // BR
-
-    // $9D-$A0 G_MIRF0..3: Rotatable Diagonal Mirror '/'
-    .byte $00, $00, $00, $00, $00, $00, $01, $03   // TL
-    .byte $00, $06, $0E, $1C, $38, $70, $E0, $C0   // TR
-    .byte $07, $0E, $1C, $38, $70, $60, $00, $00   // BL
-    .byte $80, $00, $00, $00, $00, $00, $00, $00   // BR
-
-    // $A1-$A4 G_MIRB0..3: Rotatable Diagonal Mirror '\'
-    .byte $00, $60, $70, $38, $1C, $0E, $07, $03   // TL
-    .byte $00, $00, $00, $00, $00, $00, $80, $C0   // TR
-    .byte $01, $00, $00, $00, $00, $00, $00, $00   // BL
-    .byte $E0, $70, $38, $1C, $0E, $06, $00, $00   // BR
-
-    // $A5-$A8 G_FIXF0..3: Bolted Fixed Mirror '/' (Corner Brackets!)
-    .byte $E0, $C0, $80, $00, $00, $00, $01, $03   // TL
-    .byte $07, $07, $0F, $1C, $38, $70, $E0, $C0   // TR
-    .byte $07, $0E, $1C, $38, $70, $F0, $E0, $E0   // BL
-    .byte $80, $00, $00, $00, $00, $01, $03, $07   // BR
-
-    // $A9-$AC G_FIXB0..3: Bolted Fixed Mirror '\' (Corner Brackets!)
-    .byte $E0, $E0, $F0, $38, $1C, $0E, $07, $03   // TL
-    .byte $07, $03, $01, $00, $00, $00, $80, $C0   // TR
-    .byte $01, $00, $00, $00, $00, $80, $C0, $E0   // BL
-    .byte $E0, $70, $38, $1C, $0F, $07, $07, $07   // BR
-
-    // $AD-$B0 G_SPLF0..3: Translucent Beam Splitter '/' (Dashed Glass + Diamond Core)
-    .byte $00, $00, $00, $00, $00, $01, $03, $07   // TL
-    .byte $00, $04, $0A, $14, $28, $50, $A0, $C0   // TR
-    .byte $05, $0A, $14, $28, $50, $20, $00, $00   // BL
-    .byte $E0, $C0, $80, $00, $00, $00, $00, $00   // BR
-
-    // $B1-$B4 G_SPLB0..3: Translucent Beam Splitter '\' (Dashed Glass + Diamond Core)
-    .byte $00, $20, $50, $28, $14, $0A, $05, $03   // TL
-    .byte $00, $00, $00, $00, $00, $80, $C0, $E0   // TR
-    .byte $07, $03, $01, $00, $00, $00, $00, $00   // BL
-    .byte $C0, $A0, $50, $28, $14, $0A, $04, $00   // BR
-
-    // $B5-$B8 G_TGT0..3: Unlit Target Core (Hollow Octagonal Socket)
-    .byte $00, $07, $1F, $38, $70, $60, $61, $63   // TL
-    .byte $00, $E0, $F8, $1C, $0E, $06, $86, $C6   // TR
-    .byte $63, $61, $60, $70, $38, $1F, $07, $00   // BL
-    .byte $C6, $86, $06, $0E, $1C, $F8, $E0, $00   // BR
-
-    // $B9-$BC G_TGTL0..3: LIT Target Core (Glowing Energized Crystal!)
-    .byte $01, $07, $1F, $3B, $77, $6F, $7F, $FF   // TL
-    .byte $80, $E0, $F8, $DC, $EE, $F6, $FE, $FF   // TR
-    .byte $FF, $7F, $6F, $77, $3B, $1F, $07, $01   // BL
-    .byte $FF, $FE, $F6, $EE, $DC, $F8, $E0, $80   // BR
-
-    // $BD-$C0 G_MINE0..3: Spiky Overload Hazard Mine (X-Core)
-    .byte $00, $41, $23, $17, $0F, $1E, $3C, $7F   // TL
-    .byte $00, $82, $C4, $E8, $F0, $78, $3C, $FE   // TR
-    .byte $7F, $3C, $1E, $0F, $17, $23, $41, $00   // BL
-    .byte $FE, $3C, $78, $F0, $E8, $C4, $82, $00   // BR
-
-    // $C1-$C4 G_PORT0..3: Quantum Warp Portal (Concentric Vortex)
-    .byte $00, $07, $1C, $33, $66, $4C, $59, $5B   // TL
-    .byte $00, $E0, $38, $CC, $66, $32, $9A, $DA   // TR
-    .byte $5B, $59, $4C, $66, $33, $1C, $07, $00   // BL
-    .byte $DA, $9A, $32, $66, $CC, $38, $E0, $00   // BR
-
-    // $C5 G_RETICLE: Hardware Sprite 0 (2x = 16x16 Crisp Corner Brackets!)
-    .byte $E7, $81, $81, $00, $00, $81, $81, $E7
-
-    // $C6-$CB Double-Line Lab Bezel Box-Drawing Glyphs
-    .byte $00, $00, $FF, $00, $00, $FF, $00, $00   // $C6 ═
-    .byte $24, $24, $24, $24, $24, $24, $24, $24   // $C7 ║
-    .byte $00, $00, $3F, $20, $20, $27, $24, $24   // $C8 ╔
-    .byte $00, $00, $FC, $04, $04, $E4, $24, $24   // $C9 ╗
-    .byte $24, $24, $27, $20, $20, $3F, $00, $00   // $CA ╚
-    .byte $24, $24, $E4, $04, $04, $FC, $00, $00   // $CB ╝
+    .byte $80, $00, $00, $00, $00, $00, $00, $00   // $80 G_FLOOR
+    .byte $00, $00, $00, $00, $00, $55, $FF, $FF   // $81 G_BEAM_HT
+    .byte $FF, $FF, $AA, $00, $00, $00, $00, $00   // $82 G_BEAM_HB
+    .byte $07, $03, $07, $03, $07, $03, $07, $03   // $83 G_BEAM_VL
+    .byte $C0, $E0, $C0, $E0, $C0, $E0, $C0, $E0   // $84 G_BEAM_VR
+    .byte $03, $03, $03, $03, $07, $0F, $FF, $FF   // $85 G_BEAM_X0 TL
+    .byte $C0, $C0, $C0, $C0, $E0, $F0, $FF, $FF   // $86 G_BEAM_X1 TR
+    .byte $FF, $FF, $0F, $07, $03, $03, $03, $03   // $87 G_BEAM_X2 BL
+    .byte $FF, $FF, $F0, $E0, $C0, $C0, $C0, $C0   // $88 G_BEAM_X3 BR
+    .byte $FF, $80, $9F, $90, $80, $80, $80, $80   // $89 G_WALL0 TL
+    .byte $FF, $01, $F9, $09, $01, $01, $01, $01   // $8A G_WALL1 TR
+    .byte $80, $80, $80, $80, $90, $9F, $80, $FF   // $8B G_WALL2 BL
+    .byte $01, $01, $01, $01, $09, $F9, $01, $FF   // $8C G_WALL3 BR
+    .byte $03, $07, $0F, $1F, $3F, $7F, $7F, $7F   // $8D G_EMIT_N0
+    .byte $C0, $E0, $F0, $F8, $FC, $FE, $FE, $FE   // $8E G_EMIT_N1
+    .byte $7F, $73, $73, $73, $7F, $7F, $3F, $00   // $8F G_EMIT_N2
+    .byte $FE, $CE, $CE, $CE, $FE, $FE, $FC, $00   // $90 G_EMIT_N3
+    .byte $00, $7F, $FF, $F0, $F7, $F7, $FF, $FF   // $91 G_EMIT_E0
+    .byte $00, $FC, $FE, $FF, $FF, $FF, $FF, $FF   // $92 G_EMIT_E1
+    .byte $FF, $FF, $F7, $F7, $F0, $FF, $7F, $00   // $93 G_EMIT_E2
+    .byte $FF, $FF, $FF, $FF, $FF, $FE, $FC, $00   // $94 G_EMIT_E3
+    .byte $00, $3F, $7F, $7F, $73, $73, $73, $7F   // $95 G_EMIT_S0
+    .byte $00, $FC, $FE, $FE, $CE, $CE, $CE, $FE   // $96 G_EMIT_S1
+    .byte $7F, $7F, $7F, $3F, $1F, $0F, $07, $03   // $97 G_EMIT_S2
+    .byte $FE, $FE, $FE, $FC, $F8, $F0, $E0, $C0   // $98 G_EMIT_S3
+    .byte $00, $3F, $7F, $FF, $FF, $FF, $FF, $FF   // $99 G_EMIT_W0
+    .byte $00, $FE, $FF, $0F, $EF, $EF, $FF, $FF   // $9A G_EMIT_W1
+    .byte $FF, $FF, $FF, $FF, $FF, $7F, $3F, $00   // $9B G_EMIT_W2
+    .byte $FF, $FF, $EF, $EF, $0F, $FF, $FE, $00   // $9C G_EMIT_W3
+    .byte $00, $00, $00, $00, $00, $00, $01, $03   // $9D G_MIRF0
+    .byte $00, $06, $0E, $1C, $38, $70, $E0, $C0   // $9E G_MIRF1
+    .byte $07, $0E, $1C, $38, $70, $60, $00, $00   // $9F G_MIRF2
+    .byte $80, $00, $00, $00, $00, $00, $00, $00   // $A0 G_MIRF3
+    .byte $00, $60, $70, $38, $1C, $0E, $07, $03   // $A1 G_MIRB0
+    .byte $00, $00, $00, $00, $00, $00, $80, $C0   // $A2 G_MIRB1
+    .byte $01, $00, $00, $00, $00, $00, $00, $00   // $A3 G_MIRB2
+    .byte $E0, $70, $38, $1C, $0E, $06, $00, $00   // $A4 G_MIRB3
+    .byte $E0, $C0, $80, $00, $00, $00, $01, $03   // $A5 G_FIXF0
+    .byte $07, $07, $0F, $1C, $38, $70, $E0, $C0   // $A6 G_FIXF1
+    .byte $07, $0E, $1C, $38, $70, $F0, $E0, $E0   // $A7 G_FIXF2
+    .byte $80, $00, $00, $00, $00, $01, $03, $07   // $A8 G_FIXF3
+    .byte $E0, $E0, $F0, $38, $1C, $0E, $07, $03   // $A9 G_FIXB0
+    .byte $07, $03, $01, $00, $00, $00, $80, $C0   // $AA G_FIXB1
+    .byte $01, $00, $00, $00, $00, $80, $C0, $E0   // $AB G_FIXB2
+    .byte $E0, $70, $38, $1C, $0F, $07, $07, $07   // $AC G_FIXB3
+    .byte $00, $00, $00, $00, $00, $01, $03, $07   // $AD G_SPLF0
+    .byte $00, $04, $0A, $14, $28, $50, $A0, $C0   // $AE G_SPLF1
+    .byte $05, $0A, $14, $28, $50, $20, $00, $00   // $AF G_SPLF2
+    .byte $E0, $C0, $80, $00, $00, $00, $00, $00   // $B0 G_SPLF3
+    .byte $00, $20, $50, $28, $14, $0A, $05, $03   // $B1 G_SPLB0
+    .byte $00, $00, $00, $00, $00, $80, $C0, $E0   // $B2 G_SPLB1
+    .byte $07, $03, $01, $00, $00, $00, $00, $00   // $B3 G_SPLB2
+    .byte $C0, $A0, $50, $28, $14, $0A, $04, $00   // $B4 G_SPLB3
+    .byte $00, $07, $1F, $38, $70, $60, $61, $63   // $B5 G_TGT0
+    .byte $00, $E0, $F8, $1C, $0E, $06, $86, $C6   // $B6 G_TGT1
+    .byte $63, $61, $60, $70, $38, $1F, $07, $00   // $B7 G_TGT2
+    .byte $C6, $86, $06, $0E, $1C, $F8, $E0, $00   // $B8 G_TGT3
+    .byte $01, $07, $1F, $3B, $77, $6F, $7F, $FF   // $B9 G_TGTL0
+    .byte $80, $E0, $F8, $DC, $EE, $F6, $FE, $FF   // $BA G_TGTL1
+    .byte $FF, $7F, $6F, $77, $3B, $1F, $07, $01   // $BB G_TGTL2
+    .byte $FF, $FE, $F6, $EE, $DC, $F8, $E0, $80   // $BC G_TGTL3
+    .byte $00, $41, $23, $17, $0F, $1E, $3C, $7F   // $BD G_MINE0
+    .byte $00, $82, $C4, $E8, $F0, $78, $3C, $FE   // $BE G_MINE1
+    .byte $7F, $3C, $1E, $0F, $17, $23, $41, $00   // $BF G_MINE2
+    .byte $FE, $3C, $78, $F0, $E8, $C4, $82, $00   // $C0 G_MINE3
+    .byte $00, $07, $1C, $33, $66, $4C, $59, $5B   // $C1 G_PORT0
+    .byte $00, $E0, $38, $CC, $66, $32, $9A, $DA   // $C2 G_PORT1
+    .byte $5B, $59, $4C, $66, $33, $1C, $07, $00   // $C3 G_PORT2
+    .byte $DA, $9A, $32, $66, $CC, $38, $E0, $00   // $C4 G_PORT3
+    .byte $E7, $81, $81, $00, $00, $81, $81, $E7   // $C5 G_RETICLE
+    .byte $00, $00, $FF, $00, $00, $FF, $00, $00   // $C6 G_BOX_H
+    .byte $24, $24, $24, $24, $24, $24, $24, $24   // $C7 G_BOX_V
+    .byte $00, $00, $3F, $20, $20, $27, $24, $24   // $C8 G_BOX_TL
+    .byte $00, $00, $FC, $04, $04, $E4, $24, $24   // $C9 G_BOX_TR
+    .byte $24, $24, $27, $20, $20, $3F, $00, $00   // $CA G_BOX_BL
+    .byte $24, $24, $E4, $04, $04, $FC, $00, $00   // $CB G_BOX_BR
 
 // ============================================================================
 // 50 Solver-Verified Optical Levels (Embedded Below)

@@ -2,7 +2,20 @@
 
 Complete byte-for-byte memory map of the **BE6502** computer (`$0000–$FFFF`, decimal `0–65535`), covering Zero Page, Stack, Monitor/KERNAL workspace, User RAM, VIC Video Chip, 6551 ACIA, 6522 VIA, Microsoft BASIC, Action Replay Monitor, KERNAL Jump Table, and 6502 Vectors.
 
-> **Tip for BASIC users:** Every table includes both **Hex (`$xxxx`)** for assembly/monitor and **Decimal** for `PEEK()` / `POKE`.
+> **Tip for BASIC users:** The main address tables give both **Hex (`$xxxx`)** for assembly/monitor and **Decimal** for `PEEK()` / `POKE`.
+
+This map describes the **emulator's** address decoding and peripherals, not necessarily
+the wiring of a physical Ben Eater computer. Video, SID, joystick and tape are
+emulated additions; check your own address decoder and wiring before using this
+map on hardware. If an optional device is absent, its bus reads return `$00`
+and writes have no effect. The ROM and software-specific RAM allocations below
+describe the default Action Replay/BASIC ROM; other loaded ROMs can differ.
+
+**Start here:** `$4000` is the first **screen character**, not a video register.
+The video control registers start at `$4900`; `$490F` selects BBC modes. For
+example, write `$80` for BBC mode 0 or `$81` for mode 1. `$00` at `$490F`
+returns to standard VIC mode. The normal VIC screen size is selected separately
+by bit 1 of `$4900`.
 
 ---
 
@@ -16,8 +29,8 @@ Complete byte-for-byte memory map of the **BE6502** computer (`$0000–$FFFF`, d
 | **`$0300–$3FFF`** | `768–16383` | 15,616 B | **User RAM / BASIC** | Free RAM for machine-code programs and Microsoft BASIC program/variable/string storage |
 | **`$4000–$47FF`** | `16384–18431` | 2,048 B | **VIC Screen & Color RAM** | 40×25 Screen RAM (`$4000–$43E7`) & Color RAM (`$4400–$47E7`) |
 | **`$4800–$48FF`** | `18432–18687` | 256 B | **MOS 6581/8580 SID** | Replica C64 SID sound chip (`$4800–$481F`, mirrored every 32 B) — **exact Ben Eater SID address** |
-| **`$4900–$497F`** | `18688–18815` | 128 B | **VIC Regs / Palette / Sprites** | Control (`$4900–$4909`), 16×RGB888 Palette (`$4910–$493F`), 8 Sprites (`$4940–$497F`) |
-| **`$4980–$4BFF`** | `18816–19455` | 640 B | *Reserved* | Unmapped expansion space (reads `$00`) |
+| **`$4900–$4984`** | `18688–18820` | 133 B | **VIC Registers / Palette / Sprites** | Control and graphics (`$4900–$490F`), palette (`$4910–$493F`), sprites (`$4940–$497F`), BBC graphics text/window (`$4980–$4984`) |
+| **`$4985–$4BFF`** | `18821–19455` | 635 B | *Reserved* | Unmapped expansion space (reads `$00`) |
 | **`$4C00–$4FFF`** | `19456–20479` | 1,024 B | **VIC Custom Charset RAM** | 128 editable 8×8 glyphs (`$80–$FF`, 8 B each; preserved across soft reset) |
 | **`$5000–$5FFF`** | `20480–24575` | 4,096 B | **6551 ACIA (UART)** | Serial I/O (Pygame keyboard RX + second Pygame Serial Console window TX), 4 registers mirrored every 4 bytes |
 | **`$6000–$7FFF`** | `24576–32767` | 8,192 B | **6522 VIA** | Parallel I/O, Timers T1/T2, Shift Register, HD44780 LCD & Virtual Datasette; mirrored every 16 bytes |
@@ -210,6 +223,10 @@ Every single Zero Page byte (`$00–$FF`), grouped by pointers, buffers, and str
 
 Optional plug-in video & sound chips (`ENABLE_VIC = True` and `ENABLE_SID = True` in `config.py`). VIC drives Pygame Window 1 in **Mode 0 (`40×25` @ 1× with slim 336×224 border — PC default)** or **Mode 1 (`29×19` @ 2× = 16×16 px chars, 8 px border)**, while the replica **MOS 6581/8580 SID** sits at Ben Eater's exact **`$4800–$481F`** address.
 
+The standard VIC zoom settings above are distinct from the BBC modes selected
+at `$490F`. In BBC mode the display uses an internal framebuffer; the normal
+40-column screen RAM formula below is not a map of that framebuffer.
+
 ### Video Memory Banks (`$4000–$47FF` & `$4C00–$4FFF`)
 
 | Hex | Dec | Size | Symbol | Description |
@@ -235,19 +252,36 @@ Matches Ben Eater's exact `$4800–$481F` SID wiring (`freq_hz = freq_reg * 1,00
 | **`$4819–$481A`** | `18457–18458` | `SID_POTX/Y` | R | Paddle A/D converters (read `$FF`) |
 | **`$481B`** | `18459` | `SID_OSC3` | R | **Voice 3 Oscillator** upper 8 bits (classic C64 hardware random generator with V3 = Noise!) |
 | **`$481C`** | `18460` | `SID_ENV3` | R | **Voice 3 Envelope** live 8-bit level (`0–255`) |
+| **`$481D–$481F`** | `18461–18463` | — | — | Unused; reads return `$00`, writes have no sound effect. |
+
+Each voice has the same seven registers. Addresses in this table are the first
+unmirrored copy; add `$20`, `$40`, etc. for mirrors within `$4800–$48FF`.
+
+| Voice 1 | Voice 2 | Voice 3 | Register | Meaning |
+| :--- | :--- | :--- | :--- | :--- |
+| `$4800` | `$4807` | `$480E` | Frequency low | Low byte of 16-bit oscillator frequency. |
+| `$4801` | `$4808` | `$480F` | Frequency high | High byte; frequency in Hz = 16-bit value × SID clock / 16,777,216. Default clock is 1 MHz. |
+| `$4802` | `$4809` | `$4810` | Pulse width low | Low 8 bits of the 12-bit pulse-width value. |
+| `$4803` | `$480A` | `$4811` | Pulse width high | Low nibble supplies pulse-width bits 8–11. |
+| `$4804` | `$480B` | `$4812` | Control | Bits 0–7: gate, sync, ring modulation, test, triangle, sawtooth, pulse, noise. Set gate to start the envelope; clear it to release. |
+| `$4805` | `$480C` | `$4813` | Attack / decay | High nibble selects attack rate; low nibble selects decay rate. |
+| `$4806` | `$480D` | `$4814` | Sustain / release | High nibble selects sustain level; low nibble selects release rate. |
+
+Voice and filter registers are write-only in the emulator: reads return `$00`.
+Paddle, oscillator and envelope reads are listed separately above.
 
 ### VIC Control, Palette & Sprite Registers (`$4900–$497F`)
 
 | Hex | Dec | Size | Symbol | R/W | Description |
 | :--- | :--- | ---: | :--- | :---: | :--- |
-| **`$4900`** | `18688` | 1 B | `VIC_CTRL` | R/W | **Control Register** (default `$39` / `57` in Mode 0):<br>• Bit 0 (`$01`): Display Enable (`1` = on)<br>• Bit 1 (`$02`): Zoom (`0` = 40×25 @ 1×; `1` = 29×19 @ 2×)<br>• Bit 2 (`$04`): VBLANK IRQ Enable (`1` = assert CPU IRQ each frame)<br>• Bit 3 (`$08`): Hardware Cursor Enable<br>• Bit 4 (`$10`): Hardware Cursor Blink<br>• Bit 5 (`$20`): Mirror ACIA Serial TX to VIC console (`1` = on; clear to `0` for games/Logo)<br>• Bit 6 (`$40`): **Hi-Res Bitmap Mode** (`1` = `320 × 200` 16-color pixel-per-pixel bitmap; `0` = Text/Tile mode) |
+| **`$4900`** | `18688` | 1 B | `VIC_CTRL` | R/W | **Control Register** (default `$39` / `57` / `0b00111001` in Mode 0):<br>• Bit 0 (`$01`): Display Enable (`1` = on)<br>• Bit 1 (`$02`): Zoom (`0` = 40×25 @ 1×; `1` = 29×19 @ 2×)<br>• Bit 2 (`$04`): VBLANK IRQ Enable (`1` = assert CPU IRQ each frame)<br>• Bit 3 (`$08`): Hardware Cursor Enable<br>• Bit 4 (`$10`): Hardware Cursor Blink<br>• Bit 5 (`$20`): Mirror ACIA Serial TX to VIC console (`1` = on; clear to `0` for games/Logo)<br>• Bit 6 (`$40`): **Hi-Res Bitmap Mode** (`1` = `320 × 200` 16-color pixel-per-pixel bitmap; `0` = Text/Tile mode) |
 | **`$4901`** | `18689` | 1 B | `VIC_BORDER` | R/W | **Border color index (`0–15`)**, default `14` (Light Blue) |
 | **`$4902`** | `18690` | 1 B | `VIC_BGCOL` | R/W | **Default background color (`0–15`)** used by `CLS`/`SCROLL`/`PUTCH`, default `6` (Blue) |
 | **`$4903`** | `18691` | 1 B | `VIC_STATUS` | R | **Status Register:** Bit 7 (`$80`) = VBLANK IRQ occurred (**reading clears Bit 7**); Bit 0 (`$01`) = currently in VBLANK |
 | **`$4904`** | `18692` | 1 B | `VIC_FRAME` | R | **Frame Counter (`0–255`)**, increments every `VIC_FRAME_CYCLES` (`16667` CPU cycles) |
-| **`$4905`** | `18693` | 1 B | `VIC_CUR_X` | R/W | Hardware console cursor column (`0–39`, wraps at `29` in 2× mode) |
-| **`$4906`** | `18694` | 1 B | `VIC_CUR_Y` | R/W | Hardware console cursor row (`0–24`, scrolls at `19` in 2× mode) |
-| **`$4907`** | `18695` | 1 B | `VIC_CMD` | W | **Hardware Command Register:**<br>• `$01`: Clear screen + home cursor (clears `320 × 200` bitmap to `BGCOL` when `CTRL` bit 6 is set)<br>• `$02`: Scroll screen & color RAM up 1 row<br>• `$03`: Reload default upper-128 graphics ROM → `$4C00–$4FFF`<br>• `$04`: Copy lower-128 ASCII ROM → `$4C00–$4FFF`<br>• `$05`: Copy inverted lower-128 ASCII ROM → `$4C00–$4FFF`<br>• `$06`: Force full display redraw<br>• `$07`: Clear `320 × 200` Hi-Res bitmap to `BGCOL`<br>• `$08`: Recolor all Hi-Res background pixels to new `BGCOL` (preserves foreground drawings) |
+| **`$4905`** | `18693` | 1 B | `VIC_CUR_X` | R/W | Hardware console cursor column. In standard VIC mode writes wrap modulo 40; BBC mode uses its selected column count. |
+| **`$4906`** | `18694` | 1 B | `VIC_CUR_Y` | R/W | Hardware console cursor row. In standard VIC mode writes wrap modulo 25; BBC mode uses its selected row count. |
+| **`$4907`** | `18695` | 1 B | `VIC_CMD` | W | **Hardware Command Register:**<br>• `$01`: Clear screen and home text cursor; in hi-res mode clear bitmap to `BGCOL`<br>• `$02`: Scroll screen & color RAM up 1 row<br>• `$03`: Reload default upper-128 graphics ROM → `$4C00–$4FFF`<br>• `$04`: Copy lower-128 ASCII ROM → `$4C00–$4FFF`<br>• `$05`: Copy inverted lower-128 ASCII ROM → `$4C00–$4FFF`<br>• `$06`: Force full display redraw<br>• `$07`: Clear bitmap to `BGCOL` (BBC framebuffer when BBC mode is active)<br>• `$08`: Recolor background pixels to new `BGCOL` |
 | **`$4908`** | `18696` | 1 B | `VIC_FGCOL` | R/W | **Default foreground color (`0–15`)** used by `CLS`/`PUTCH`/cursor, default `14` (Light Blue) |
 | **`$4909`** | `18697` | 1 B | `VIC_PUTCH` | W | **Hardware Console Print:** prints byte at `(CUR_X, CUR_Y)` with auto-wrap, auto-scroll, CR/LF/BS/FF, and VT100 `ESC[K]`/`ESC[2J]`/`ESC[H]` |
 | **`$490A`** | `18698` | 1 B | `VIC_GFX_XL` | R/W | **Hi-Res / BBC Bitmap X Low Byte (`0–255`)** |
@@ -262,6 +296,24 @@ Matches Ben Eater's exact `$4800–$481F` SID wiring (`freq_hz = freq_reg * 1,00
 | **`$4981–$4984`** | `18817–18820` | 4 B | `VIC_TWIN_L/B/R/T` | R/W | **BBC Text Window (`VDU 28`):** Left col (`$4981`), Bottom row (`$4982`), Right col (`$4983`), Top row (`$4984`); clips `PUTCH` wrapping, scrolling, and `CLS` |
 | `$4985–$4BFF` | `18821–19455` | 635 B | *Reserved* | — | Unmapped expansion space (reads `$00`) |
 
+**Sprite layout:** For sprite `n` from 0 to 7, use base `$4940 + 8*n`.
+
+| Offset | Meaning |
+| :--- | :--- |
+| `+0` | X position, low 8 bits |
+| `+1` | X position, bit 8 in bit 0 |
+| `+2` | Y position |
+| `+3` | Character/glyph number used as the sprite image |
+| `+4` | Color index in bits 0–3 |
+| `+5` | Flags: bit 0 enable, bit 1 double size, bit 2 flip horizontally, bit 3 flip vertically |
+| `+6–+7` | Reserved storage; not used by the renderer |
+
+The default VIC color indices are: 0 black, 1 white, 2 red, 3 cyan,
+4 purple, 5 green, 6 blue, 7 yellow, 8 orange, 9 brown, 10 light red,
+11 dark grey, 12 medium grey, 13 light green, 14 light blue and 15 light grey.
+Palette values can be changed through `$4910–$493F`; BBC mode loads a different
+palette.
+
 ---
 
 ## 7. W65C51N ACIA — Serial UART (`$5000–$5FFF` / `20480–24575`)
@@ -270,7 +322,7 @@ Registers mirror every 4 bytes (`addr & $03`). Connected to the Pygame keyboard 
 
 | Hex | Dec | Symbol | R/W | Description |
 | :--- | :--- | :--- | :---: | :--- |
-| **`$5000`** | `20480` | `ACIA_DATA` | R / W | **Read:** pop next received byte from RX buffer (`$00` if empty). **Write:** transmit byte over USB serial (and mirror to VIC if enabled). |
+| **`$5000`** | `20480` | `ACIA_DATA` | R / W | **Read:** pop next received byte from RX buffer (`$00` if empty). **Write:** transmit to the configured serial output (and mirror to VIC if enabled). |
 | **`$5001`** | `20481` | `ACIA_STATUS` | R / W | **Read:** Status register (and **clears Bit 7 IRQ**):<br>• Bit 3 (`$08`): `RDRF` — Receive Data Register Full (key ready)<br>• Bit 4 (`$10`): `TDRE` — Transmit Data Register Empty (always `1`)<br>• Bit 7 (`$80`): `IRQ` — RX interrupt occurred<br>**Write:** Programmed soft reset (clears RX buffer & IRQ, sets `ACIA_CMD = $02`, `ACIA_CTRL = $00`). |
 | **`$5002`** | `20482` | `ACIA_CMD` | R / W | **Command Register** (reset default `$02`):<br>• Bit 1 (`$02`): `0` = RX IRQ enabled (asserts CPU IRQ when byte arrives), `1` = RX IRQ disabled (`$0B` used by Monitor/BASIC). |
 | **`$5003`** | `20483` | `ACIA_CTRL` | R / W | **Control Register** (stored for compatibility; Monitor writes `$1F` = 19200 8N1). |
@@ -283,8 +335,8 @@ Registers mirror every 16 bytes (`addr & $0F`). Drives both the **HD44780 16×2 
 
 | Hex | Dec | Symbol | R/W | Description |
 | :--- | :--- | :--- | :---: | :--- |
-| **`$6000`** | `24576` | `VIA_ORB` | R / W | **Port B** (`PB0–PB7` = LCD Data Bus `D0–D7`; reading/writing clears `IFR_CB1` & non-independent `IFR_CB2`) |
-| **`$6001`** | `24577` | `VIA_ORA` | R / W | **Port A (with handshake)** — clears `IFR_CA1` & non-independent `IFR_CA2`:<br>• `PA0` (`$01`, out): Tape `MOTOR` (`1`=on, `0`=stop/commit/rewind)<br>• `PA1` (`$02`, out): Tape `WRITE` (rising edge records pulse)<br>• `PA2` (`$04`, out): Tape `REC` (`1`=record, `0`=play)<br>• `PA3` (`$08`, in): Tape `SENSE` (`0`=ready, `1`=no tape/EOT)<br>• `PA4` (`$10`): Free<br>• `PA5` (`$20`, out): LCD `RS` (`0`=cmd, `1`=data)<br>• `PA6` (`$40`, out): LCD `RW` (`0`=write, `1`=read)<br>• `PA7` (`$80`, out): LCD `E` (enable strobe) |
+| **`$6000`** | `24576` | `VIA_ORB` | R / W | **Port B** (`PB0–PB7` = LCD Data Bus `D0–D7` in 8-bit wiring; reading/writing clears `IFR_CB1` & non-independent `IFR_CB2`) |
+| **`$6001`** | `24577` | `VIA_ORA` | R / W | **Port A (with handshake)** — clears `IFR_CA1` & non-independent `IFR_CA2`:<br>• `PA0` (`$01`, out): Tape `MOTOR` (`1`=on, `0`=stop/commit/rewind)<br>• `PA1` (`$02`, out): Tape `WRITE` (rising edge records pulse)<br>• `PA2` (`$04`, out): Tape `REC` (`1`=record, `0`=play)<br>• `PA3` (`$08`, in): Tape `SENSE` (`0`=ready, `1`=no tape/EOT)<br>• `PA0–PA4`: Joystick up, down, left, right, fire (active low) when joystick input is selected; see wiring note below<br>• `PA5` (`$20`, out): LCD `RS` (`0`=cmd, `1`=data)<br>• `PA6` (`$40`, out): LCD `RW` (`0`=write, `1`=read)<br>• `PA7` (`$80`, out): LCD `E` (enable strobe) |
 | **`$6002`** | `24578` | `VIA_DDRB` | R / W | Port B Data Direction (`1` = output, `0` = input) |
 | **`$6003`** | `24579` | `VIA_DDRA` | R / W | Port A Data Direction (`1` = output, `0` = input) |
 | **`$6004`** | `24580` | `VIA_T1CL` | R / W | **Read:** Timer 1 Counter Low (clears `IFR_T1`). **Write:** Timer 1 Latch Low. |
@@ -299,6 +351,52 @@ Registers mirror every 16 bytes (`addr & $0F`). Drives both the **HD44780 16×2 
 | **`$600D`** | `24589` | `VIA_IFR` | R / W | **Interrupt Flag:** b0=CA2, b1=CA1 (Tape pulse), b2=SR, b3=CB2, b4=CB1, b5=T2, b6=T1, b7=Any enabled IRQ. Write 1-bits to clear. |
 | **`$600E`** | `24590` | `VIA_IER` | R / W | **Interrupt Enable:** Write with bit 7=`1` to enable masked bits, bit 7=`0` to disable. Reads with bit 7=`1`. |
 | **`$600F`** | `24591` | `VIA_ORA_NH` | R / W | Port A Output/Input **without** clearing `CA1`/`CA2` interrupt flags |
+
+**Wiring and shared pins:** The LCD does not have a separate CPU address: it
+is controlled through the VIA. The table shows default 8-bit LCD wiring. In
+4-bit LCD wiring, PB0–PB3 carry LCD D4–D7, PB4 is RS, PB5 is RW, and PB6 is E;
+the LCD does not use Port A. The virtual joystick shares PA0–PA4 with the tape
+pins. When enabled, joystick inputs are used unless DDRA bits 0–2 are all set
+as outputs; tape reads use CA1. Set the direction registers for the chosen
+peripheral before accessing the port.
+
+### HD44780 LCD registers
+
+These are selected by the LCD's RS and RW pins, **not** by separate 6502
+addresses. Transfer a byte over the VIA data pins and strobe E; in 4-bit mode
+transfer the high nibble first and then the low nibble.
+
+| RS | RW | LCD operation |
+| :---: | :---: | :--- |
+| 0 | 0 | Write an instruction, e.g. `$01` clear display, `$02` home, or `$80 \| address` select DDRAM address. |
+| 0 | 1 | Read status: bit 7 busy (always 0 in this emulator), bits 0–6 address counter. |
+| 1 | 0 | Write character data to the selected DDRAM or CGRAM address. |
+| 1 | 1 | Read data from the selected DDRAM or CGRAM address. |
+
+### Quick examples
+
+These examples use decimal addresses for BASIC `POKE` and assume the video
+device is enabled. Screen writes are intended for standard VIC text mode.
+
+```basic
+POKE 16384,65:POKE 17408,103
+```
+
+Writes `A` at the top-left screen cell (`$4000`) with yellow foreground and blue
+background (`$4400 = $67`). Screen and color RAM are independent.
+
+```basic
+POKE 18703,129
+```
+
+Selects BBC mode 1 (`$490F = $81`); use `POKE 18703,0` to return to standard
+VIC mode. Changing modes resets the BBC framebuffer and cursor.
+
+```basic
+POKE 18689,2
+```
+
+Sets the border color to red (`$4901 = 2`).
 
 ---
 

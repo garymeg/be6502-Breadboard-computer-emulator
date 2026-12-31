@@ -70,6 +70,7 @@ class VirtualTapeDrive:
         self.motor = 0
         self.rec = 0
         self._prev_write = 0
+        self._matched_by_fallback = False
 
         # Pre-load default tape from disk if present
         self._load_if_exists(default_tape)
@@ -87,30 +88,77 @@ class VirtualTapeDrive:
                 chars.append(chr(b))
         return _sanitize_tape_name("".join(chars))
 
+    def _tape_exists(self, name):
+        """Return True if a .tap file exists in RAM cache or on disk."""
+        if not name.endswith(".tap"):
+            name = name + ".tap"
+        if name in self._ram_tapes:
+            return True
+        return os.path.isfile(self._tape_path(name))
+
+    def _find_prefix_match(self, prefix):
+        """Return the first .tap filename whose stem starts with `prefix` (case-insensitive), or None."""
+        pfx = prefix.lower()
+        for cand in self.list_tapes():
+            stem = cand[:-4].lower() if cand.lower().endswith(".tap") else cand.lower()
+            if stem.startswith(pfx):
+                return cand
+        return None
+
     def sync_from_name(self, via=None):
         """
-        Auto-insert '<name>.tap' matching K_NAME ($02D0-$02DF) before SAVE/LOAD/VERIFY.
+        Auto-insert a '.tap' matching K_NAME ($02D0-$02DF) before SAVE/LOAD/VERIFY:
+          1. Blank filename: pick the first available .tap file encountered.
+          2. Exact filename match: insert '<name>.tap'.
+          3. Partial filename: prefix-match start of available .tap filenames
+             (e.g. LOAD "he" -> hello.tap).
+          4. Otherwise select '<name>.tap' as new/empty (for SAVE or ?NO TAPE on LOAD).
         Called when the 6502 configures VIA DDRA for tape I/O (PA0-2 out, PA3 in).
         """
         req = self.read_requested_name()
+        self._matched_by_fallback = False
+
         if req:
-            if req != self.current_name or not self._pulses:
+            target = req
+            if not self._tape_exists(req):
+                prefix = req[:-4] if req.lower().endswith(".tap") else req
+                matched = self._find_prefix_match(prefix)
+                if matched:
+                    target = matched
+                    self._matched_by_fallback = True
+
+            if target != self.current_name or not self._pulses:
                 prev = self.current_name
-                found = self.insert(req)
-                if self.verbose and req != prev:
-                    if found:
-                        print("[TAPE] Inserted {} ({} pulses)".format(req, len(self._pulses)))
+                found = self.insert(target)
+                if self.verbose and target != prev:
+                    if self._matched_by_fallback:
+                        print("[TAPE] Matched '{}' -> {} ({} pulses)".format(
+                            req[:-4], target, len(self._pulses)))
+                    elif found:
+                        print("[TAPE] Inserted {} ({} pulses)".format(target, len(self._pulses)))
                     else:
-                        print("[TAPE] Selected {} (new / empty)".format(req))
+                        print("[TAPE] Selected {} (new / empty)".format(target))
             else:
                 self.rewind()
         else:
-            # No filename supplied: keep current cassette (reload if empty, or try basic.tap fallback)
-            if not self._pulses:
-                if not self._load_if_exists(self.current_name) and self.current_name == self.default_tape:
-                    if self._load_if_exists("basic.tap"):
-                        self.current_name = "basic.tap"
-            self.rewind()
+            # Blank filename: load the first available .tap file encountered
+            available = self.list_tapes()
+            if available:
+                first_tap = available[0]
+                self._matched_by_fallback = True
+                if first_tap != self.current_name or not self._pulses:
+                    prev = self.current_name
+                    self.insert(first_tap)
+                    if self.verbose and first_tap != prev:
+                        print("[TAPE] Auto-loaded first tape: {} ({} pulses)".format(
+                            first_tap, len(self._pulses)))
+                else:
+                    self.rewind()
+            else:
+                self._pulses = []
+                self.current_name = self.default_tape
+                self._matched_by_fallback = True
+                self.rewind()
 
         if via is not None:
             via.set_input_a_bit(3, self.sense_bit())
@@ -258,8 +306,9 @@ class VirtualTapeDrive:
                 req = self.read_requested_name()
                 if req:
                     self.current_name = req
-                elif not self.current_name:
+                elif self._matched_by_fallback or not self.current_name:
                     self.current_name = self.default_tape
+                self._matched_by_fallback = False
                 self._pulses = self._rec_pulses
                 raw = self._encode_tap(self._pulses)
                 self._persist_tape(self.current_name, raw)
