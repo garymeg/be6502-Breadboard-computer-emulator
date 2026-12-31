@@ -1551,7 +1551,7 @@ class PygameSerialConsole:
         y = self.native_h - self._status_h
         pygame.draw.rect(self._surface, self.STATUS_BG, (0, y, self.native_w, self._status_h))
         pygame.draw.line(self._surface, (52, 68, 82), (0, y), (self.native_w, y), 1)
-        status = "ACIA 6551 | F5:Soft  F6:Hard  F9:NMI  Ctrl+V/Drop .txt:Paste"
+        status = "ACIA 6551 | F5:Soft  F6:Hard  F9:NMI  Ctrl+V/Drop .txt/.mon:Paste"
         if self._status_extra:
             status = status + "  |  " + self._status_extra
         txt = self._status_font.render(status, True, self.STATUS_FG)
@@ -2344,12 +2344,12 @@ class PygameHost:
     def _paste_clipboard(self):
         self._paste_text(_get_clipboard_text())
 
-    def _paste_txt_file(self, path):
-        """Read a dropped .txt file and type its contents into ACIA RX."""
+    def _paste_text_file(self, path):
+        """Read a dropped .txt or .mon file and type its contents into ACIA RX."""
         if not path or not isinstance(path, str):
             return False
-        if os.path.splitext(path)[1].lower() != ".txt":
-            print("[DROP] Ignored non-.txt file:", os.path.basename(path))
+        if os.path.splitext(path)[1].lower() not in (".txt", ".mon"):
+            print("[DROP] Ignored file (expected .txt or .mon):", os.path.basename(path))
             return False
         if not os.path.isfile(path):
             return False
@@ -2624,7 +2624,7 @@ class PygameHost:
                 win = getattr(event, "window", None)
                 wid = win.id if win is not None else None
                 if wid is None or wid in (ser_win_id, vic_win_id):
-                    self._paste_txt_file(getattr(event, "file", None))
+                    self._paste_text_file(getattr(event, "file", None))
             elif etype == pygame.JOYDEVICEADDED:
                 try:
                     joy = pygame.joystick.Joystick(event.device_index)

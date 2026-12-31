@@ -1,0 +1,119 @@
+"""Assemble software sources and create Action Replay monitor loaders."""
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SOFTWARE = Path(__file__).resolve().parent
+ROOT = SOFTWARE.parent
+sys.path.insert(0, str(ROOT / "roms"))
+from build_ar_rom import _find_toolchain
+
+
+def load_address(output, size):
+    ranges = re.findall(r"^\s*\$([0-9a-fA-F]{4})-\$([0-9a-fA-F]{4})\b", output, re.MULTILINE)
+    if not ranges:
+        raise ValueError("KickAssembler did not report a memory map")
+    starts = [int(start, 16) for start, _ in ranges]
+    ends = [int(end, 16) for _, end in ranges]
+    start, end = min(starts), max(ends)
+    if size == 0 or end - start + 1 != size:
+        raise ValueError("binary size does not match the assembled memory map")
+    return start
+
+
+def basic_entry(data, start):
+    stub = bytes.fromhex("0b 03 0a 00 c5 20 37 38 31 00 00 00")
+    return 0x030D if start == 0x0301 and data.startswith(stub) else None
+
+
+def build(source, java, jar):
+    with tempfile.TemporaryDirectory(prefix="be6502_build_") as temporary:
+        temp = Path(temporary)
+        (temp / "bin").mkdir()
+        command = [java, "-jar", jar, str(source), "-odir", str(temp)]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.stdout:
+            print(result.stdout.rstrip())
+        if result.stderr:
+            print(result.stderr.rstrip(), file=sys.stderr)
+        if result.returncode or "ERROR IN ASSERTION" in result.stdout:
+            raise RuntimeError("assembly failed")
+
+        binaries = list(temp.rglob("*.bin"))
+        if len(binaries) != 1:
+            raise RuntimeError(f"expected one raw .bin output, found {len(binaries)}")
+        binary = binaries[0]
+        data = binary.read_bytes()
+        start = load_address(result.stdout, len(data))
+        monitor = temp / (binary.stem + ".mon")
+        command = [
+            sys.executable, str(ROOT / "tools" / "bin2mon.py"),
+            str(binary), f"{start:04X}", "-o", str(monitor),
+            "--save", f'"{binary.stem}"',
+        ]
+        entry = basic_entry(data, start)
+        if entry is not None:
+            command.extend(["--go", f"{entry:04X}"])
+        subprocess.run(command, check=True)
+
+        bin_dir = SOFTWARE / "bin"
+        mon_dir = SOFTWARE / "mon"
+        bin_dir.mkdir(exist_ok=True)
+        mon_dir.mkdir(exist_ok=True)
+        shutil.copyfile(binary, bin_dir / binary.name)
+        shutil.copyfile(monitor, mon_dir / monitor.name)
+        print(f"Built {bin_dir / binary.name} and {mon_dir / monitor.name}")
+        if entry is None:
+            print("No automatic G command: determine the entry point from the source.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("-f", "--file", help="assembly filename, with or without .asm")
+    selection.add_argument("-a", "--all", action="store_true", help="try every .asm file")
+    args = parser.parse_args(argv)
+
+    if args.file:
+        name = args.file
+        if Path(name).name != name or "/" in name or "\\" in name:
+            parser.error("-f accepts a filename in the software folder, not a path")
+        if not name.lower().endswith(".asm"):
+            name += ".asm"
+        source = SOFTWARE / name
+        if not source.is_file():
+            parser.error(f"source not found: {source}")
+        sources = [source]
+    else:
+        sources = sorted(SOFTWARE.glob("*.asm"))
+        if not sources:
+            parser.error("no .asm files found")
+
+    try:
+        java, jar = _find_toolchain()
+    except (OSError, ValueError) as error:
+        print(f"Toolchain error: {error}", file=sys.stderr)
+        return 1
+
+    failures = []
+    for source in sources:
+        print(f"\nBuilding {source.name}", flush=True)
+        try:
+            build(source, java, jar)
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+            print(f"FAILED {source.name}: {error}", file=sys.stderr)
+            failures.append(source.name)
+    if failures:
+        print(f"Failed ({len(failures)}): {', '.join(failures)}", file=sys.stderr)
+        return 1
+    print(f"Successfully built {len(sources)} file(s).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

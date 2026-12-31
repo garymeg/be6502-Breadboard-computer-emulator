@@ -9,7 +9,10 @@
 		"circuitpython.board.version": null,
 		"python.analysis.diagnosticSeverityOverrides": {
 			"reportMissingModuleSource": "none",
-			"reportShadowedImports": "none"
-		}
+			"reportShadowedImports": "none",
+			"antigravity.enableInlineDiff": true,
+  			"antigravity.autoAcceptOnChat": false
+		},
+		"kickassembler.assembler.option.outputDirectory": "./build"
 	}
 }

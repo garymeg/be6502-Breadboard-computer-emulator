@@ -59,6 +59,47 @@ Four Pygame windows open cleanly together as a **unified, gapless workstation** 
 
 ---
 
+## LCD Arcade Games
+
+These games use the existing VIC display, serial keyboard and a **4-bit
+PORTB-wired 16×2 LCD**. Select `4-BIT` in the LCD window before starting.
+Paste a monitor file into the Action Replay monitor; its final `G 030D`
+starts the game. Each source also includes the default Microsoft BASIC
+`10 CALL 781` loader at `$0301` for programs loaded into BASIC.
+
+| Game | Source | Binary | Monitor paste | Controls | LCD |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Maze Chase | [ASM](./software/maze_chase.asm) | [BIN](./software/bin/maze_chase.bin) | [MON](./software/mon/maze_chase.mon) | WASD | Lives, dots left |
+| Brick Breaker | [ASM](./software/brick_breaker.asm) | [BIN](./software/bin/brick_breaker.bin) | [MON](./software/mon/brick_breaker.mon) | A/D | Lives, bricks broken |
+| Asteroid Run | [ASM](./software/asteroid_run.asm) | [BIN](./software/bin/asteroid_run.bin) | [MON](./software/mon/asteroid_run.mon) | A/D, Space | Lives, hits |
+| Checkers | [ASM](./software/checkers.asm) | [BIN](./software/bin/checkers.bin) | [MON](./software/mon/checkers.mon) | WASD, Space select, C cancel | Human/CPU pieces |
+| Reversi | [ASM](./software/reversi.asm) | [BIN](./software/bin/reversi.bin) | [MON](./software/mon/reversi.mon) | WASD, Space place | Human/CPU pieces |
+| River Dash | [ASM](./software/river_dash.asm) | [BIN](./software/bin/river_dash.bin) | [MON](./software/mon/river_dash.mon) | WASD | Lives, crossings |
+| Sonar Search | [ASM](./software/sonar_search.asm) | [BIN](./software/bin/sonar_search.bin) | [MON](./software/mon/sonar_search.mon) | WASD, F fire | Shots, target range |
+
+All seven use `R` to restart and `Q` to exit. Maze Chase and Sonar Search are
+turn-based; Brick Breaker, Asteroid Run and River Dash use the VIC frame clock.
+Checkers enforces captures and chains; repetition draws are not modeled.
+Shared hardware support is in [`game_lcd_hw.asm`](./software/game_lcd_hw.asm).
+
+### Building software
+
+From the `software` folder, run `python build -f checkers.asm` (the `.asm`
+extension is optional), or `python build -a` to try every `.asm` file.
+The latter reports failures for shared includes as well as broken programs and
+returns a nonzero exit code if any fail. Successful builds replace matching
+files in `software/bin` and `software/mon`. Monitor loaders save the assembled
+range to virtual tape using the binary filename without its extension; the
+monitor retains at most 15 characters of the name. BASIC-stub programs then
+run automatically; for other programs, consult the source for the entry point
+and enter the appropriate `G` command separately. ROM images cannot normally
+be loaded into ROM by pasting monitor commands.
+
+Java and KickAssembler are required. Set `KICKASS_JAR` to the jar path if it
+is not found automatically; `JAVA_EXE` can select a Java executable.
+
+---
+
 ## Packed 32 KB System ROM (`roms/ar_basic.bin`, ~83% Full)
 
 Built cleanly from native **KickAssembler v5.25** sources (`python -B roms/build_ar_rom.py`):
